@@ -1,0 +1,196 @@
+"""Session orchestration: text in -> streamed audio + face frames out.
+
+Flow per utterance:
+  1. split text into sentences (short sentences = low time-to-first-audio)
+  2. for each sentence: TTS synthesize (worker thread) -> send audio
+     -> face source generate (worker thread), with partial face batches
+     relayed to the client as they are produced (Level 1 streaming; see
+     _face_frames) -> dump the full sentence
+  3. send end
+
+Face frames are offset to utterance time (sentence start + frame t_ms) so the
+browser can sync everything to one audio clock. Cancellation is checked between
+sentences (true mid-sentence barge-in needs chunk-level TTS cancellation;
+noted as a next step).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+
+from fastapi import WebSocket
+from starlette.concurrency import run_in_threadpool
+from starlette.websockets import WebSocketDisconnect
+
+from . import protocol as P
+from .arkit import ARKIT_SHAPES
+from .config import settings
+from .facedump import UtteranceDump
+from .facesource import (FaceFrame, FaceSourceUnavailable, get_face_source)
+from .tts import SentenceAudio, get_tts, split_sentences
+
+log = logging.getLogger(__name__)
+
+
+class WsSession:
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.tts = get_tts()
+        self.face = get_face_source()
+        self._cancel = asyncio.Event()
+
+    async def run(self) -> None:
+        await self.ws.accept()
+        log.info("client connected (tts=%s, face=%s)", self.tts.name, self.face.name)
+        try:
+            while True:
+                raw = await self.ws.receive_text()
+                await self._dispatch(raw)
+        except WebSocketDisconnect:
+            log.info("client disconnected")
+        finally:
+            self._cancel.set()
+
+    async def _dispatch(self, raw: str) -> None:
+        import json
+
+        try:
+            msg = json.loads(raw)
+            kind = msg.get("type", "")
+        except (ValueError, AttributeError):
+            await self.ws.send_json(P.error_msg("invalid JSON"))
+            return
+
+        if kind == "speak":
+            try:
+                text = str(msg.get("text", "")).strip()
+                if not text:
+                    raise ValueError("empty text")
+            except ValueError:
+                await self.ws.send_json(P.error_msg("speak requires non-empty 'text'"))
+                return
+            utt_id = msg.get("utt_id") or uuid.uuid4().hex[:12]
+            self._cancel.clear()
+            await self._speak(utt_id, text)
+        elif kind == "cancel":
+            self._cancel.set()
+            log.info("cancel requested")
+        elif kind == "ping":
+            await self.ws.send_json({"type": "pong"})
+        else:
+            await self.ws.send_json(P.error_msg(f"unknown message type: {kind!r}"))
+
+    async def _speak(self, utt_id: str, text: str) -> None:
+        sentences = split_sentences(text)
+        if not sentences:
+            await self.ws.send_json(P.error_msg("nothing to speak"))
+            return
+
+        await self.ws.send_json(P.state_msg("thinking"))
+        await self.ws.send_json(P.begin_msg(utt_id, settings.sample_rate))
+
+        dump = UtteranceDump.create(utt_id, text, self.face.name)
+        try:
+            offset_ms = 0.0
+            for i, sentence in enumerate(sentences):
+                if self._cancel.is_set():
+                    log.info("utterance %s cancelled after %d sentence(s)", utt_id, i)
+                    return
+
+                audio = await run_in_threadpool(self.tts.synthesize, sentence)
+                await self.ws.send_json(P.sentence_msg(utt_id, i, audio.duration_ms, audio.wav_bytes))
+
+                frames = await self._face_frames(utt_id, sentence, audio, offset_ms)
+
+                if dump:
+                    # Recorded even when frames == [] so a silent failure
+                    # shows up as a missing-animation sentence in the dump.
+                    dump.add_sentence(i, sentence, offset_ms, audio.duration_ms,
+                                      audio.wav_bytes, audio.words, frames)
+                offset_ms += audio.duration_ms
+
+            await self.ws.send_json(P.state_msg("speaking"))
+            await self.ws.send_json(P.end_msg(utt_id))
+        except Exception as exc:  # TTS failure etc.
+            log.exception("utterance %s failed", utt_id)
+            await self.ws.send_json(P.error_msg(f"synthesis failed: {exc}"))
+            await self.ws.send_json(P.end_msg(utt_id))
+        finally:
+            if dump:
+                dump.write()
+
+    async def _face_frames(self, utt_id: str, sentence: str,
+                           audio: SentenceAudio,
+                           offset_ms: float) -> list[FaceFrame]:
+        """Face frames for one sentence, relayed to the client as they arrive.
+
+        Sources implementing generate_stream() (the NIM) get each partial
+        batch forwarded as its own `face` message — Level 1 streaming: the
+        mouth tracks the audio clock from the first syllable instead of
+        freezing until the whole-sentence NIM batch lands (~0.3-1.1 s after
+        the audio started). Other sources use the whole-batch path (single
+        face message after generate()); either way the full sentence frame
+        list is returned for the dump.
+
+        Error semantics mirror the batch path: FaceSourceUnavailable
+        degrades to audio-only (partial frames already sent are kept — the
+        client holds the last pose), anything else fails the utterance.
+        """
+        gen = getattr(self.face, "generate_stream", None)
+        if gen is None:
+            try:
+                return await run_in_threadpool(self.face.generate, sentence, audio)
+            except FaceSourceUnavailable as exc:
+                log.warning("face source %s failed (%s); sending audio only",
+                            self.face.name, exc)
+                return []
+
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue()
+        DONE = object()  # sentinel: producer finished
+        frames: list[FaceFrame] = []
+
+        def put(item: object) -> None:
+            """Thread -> loop handoff; stop quietly if the loop is gone."""
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, item)
+            except RuntimeError:
+                pass
+
+        def produce() -> None:
+            try:
+                for batch in gen(sentence, audio):
+                    if batch:
+                        frames.extend(batch)
+                        put(batch)
+            except FaceSourceUnavailable as exc:
+                put(exc)
+            except Exception as exc:
+                put(exc)
+            finally:
+                put(DONE)
+
+        fut = loop.run_in_executor(None, produce)
+        batches_sent = 0
+        try:
+            while True:
+                item = await q.get()
+                if item is DONE:
+                    break
+                if isinstance(item, FaceSourceUnavailable):
+                    log.warning(
+                        "face source %s failed mid-stream after %d batch(es); "
+                        "degrading to audio-only", self.face.name, batches_sent)
+                    continue
+                if isinstance(item, BaseException):
+                    raise item  # unexpected failure: fail the utterance loudly
+                if self._cancel.is_set():
+                    continue  # cancelled: drain quietly, keep frames for dump
+                await self.ws.send_json(P.face_batch_msg(
+                    utt_id, [(offset_ms + f.t_ms, f.weights) for f in item]))
+                batches_sent += 1
+        finally:
+            await fut
+        return frames

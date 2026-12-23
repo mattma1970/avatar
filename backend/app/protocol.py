@@ -1,0 +1,91 @@
+"""WebSocket protocol: the neutral contract between server and client.
+
+Design rules (keep the seams cheap):
+- This protocol speaks ONLY in neutral ARKit blendshape weights. It never mentions
+  a specific character, renderer, or face-signal implementation.
+- Audio is sent as base64-encoded WAV chunks in JSON messages. For a spike this
+  beats binary framing on debuggability; the upgrade path is binary WS frames
+  (noted in README).
+- Face frames carry an absolute timestamp (ms from utterance start) so the browser
+  can sync them to the Web Audio clock — the audio clock is master.
+
+Client -> Server:
+  {"type": "speak",  "text": "...", "utt_id": "..."}   request an utterance
+  {"type": "cancel"}                                   barge-in: stop everything
+  {"type": "ping"}
+
+Server -> Client:
+  {"type": "begin",    "utt_id": "...", "sample_rate": 24000, "shapes": [52 names]}
+  {"type": "sentence", "utt_id": "...", "index": 0, "duration_ms": 1234.5, "audio_b64": "..."}
+  {"type": "face",     "utt_id": "...", "frames": [[t_ms, w0..w51], ...]}   (batched)
+  {"type": "state",    "state": "thinking"|"speaking"|"idle"}
+  {"type": "end",      "utt_id": "..."}
+  {"type": "error",    "message": "..."}
+"""
+
+from __future__ import annotations
+
+import base64
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field
+
+from .arkit import ARKIT_SHAPES
+
+
+# ---------------------------------------------------------------- client -> server
+
+class SpeakMessage(BaseModel):
+    type: str = Field(pattern=r"^speak$")
+    text: str = Field(min_length=1, max_length=5000)
+    utt_id: Optional[str] = None
+
+
+class CancelMessage(BaseModel):
+    type: str = Field(pattern=r"^cancel$")
+
+
+class PingMessage(BaseModel):
+    type: str = Field(pattern=r"^ping$")
+
+
+# ---------------------------------------------------------------- server -> client
+
+def begin_msg(utt_id: str, sample_rate: int) -> dict[str, Any]:
+    return {
+        "type": "begin",
+        "utt_id": utt_id,
+        "sample_rate": sample_rate,
+        "shapes": ARKIT_SHAPES,  # sent once so the client can validate ordering
+    }
+
+
+def sentence_msg(utt_id: str, index: int, duration_ms: float, wav_bytes: bytes) -> dict[str, Any]:
+    return {
+        "type": "sentence",
+        "utt_id": utt_id,
+        "index": index,
+        "duration_ms": round(duration_ms, 1),
+        "audio_b64": base64.b64encode(wav_bytes).decode("ascii"),
+    }
+
+
+def face_batch_msg(utt_id: str, frames: list[tuple[float, list[float]]]) -> dict[str, Any]:
+    """frames: [(t_ms, dense 52-vector), ...] — compact arrays, not dicts."""
+    return {
+        "type": "face",
+        "utt_id": utt_id,
+        "frames": [[round(t, 1), [round(w, 3) for w in vec]] for t, vec in frames],
+    }
+
+
+def state_msg(state: str) -> dict[str, Any]:
+    return {"type": "state", "state": state}
+
+
+def end_msg(utt_id: str) -> dict[str, Any]:
+    return {"type": "end", "utt_id": utt_id}
+
+
+def error_msg(message: str) -> dict[str, Any]:
+    return {"type": "error", "message": message}

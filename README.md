@@ -1,0 +1,157 @@
+# Avatar Spike — Talking Head with Pluggable Face Animation
+
+Minimal MVP scaffold for a real-time talking avatar: **FastAPI backend** (4090
+server) + **React/TypeScript frontend** (browser, Three.js). Built to answer
+one question fast: *does Audio2Face-3D-driven photoreal lip-sync look natural
+enough, or do we fall back to stylized characters?*
+
+## Architecture
+
+```
+TTS audio ──► FaceSignalSource (pluggable)
+              ├─ rule-based        (phoneme→ARKit heuristic; zero deps; control group)
+              ├─ audio2face-3d    (NVIDIA SDK bridge; the quality path)
+              └─ (future: Azure visemes, …)
+                      │
+                      ▼   NEUTRAL PROTOCOL: ARKit-52 weight frames + t_ms
+                 WebSocket (JSON; base64 WAV audio chunks)
+                      │
+                      ▼
+              AvatarRenderer (pluggable)
+              ├─ ARKitGLBAvatar        (photoreal GLB + morph targets)
+              └─ ProceduralTestAvatar (zero-asset placeholder)
+```
+
+Two seams, both cheap:
+- **Face source** swaps without touching TTS or the client.
+- **Character** swaps without touching the protocol or the server.
+
+The protocol speaks only canonical **ARKit 52 blendshape weights** (Apple's
+`ARFaceAnchor.BlendShapeLocation` set). All character- and source-specific
+knowledge lives behind the interfaces.
+
+## Quickstart (local, no GPU needed)
+
+Backend:
+```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+# or: python scripts/smoke_test.py   (no server; validates the pipeline)
+```
+
+Frontend:
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:5173, proxies /ws to :8000
+```
+
+Type a message, hit Send. With default settings you get stub "voice" tones +
+rule-based mouth movement — enough to validate the full pipeline, measure TTFA,
+and exercise the protocol.
+
+## Docker
+
+```bash
+docker compose up --build
+# frontend: http://localhost:8080   backend: http://localhost:8000/health
+```
+
+Notes:
+- The default spike path is **CPU-only** (Kokoro runs on CPU-only PyTorch);
+  the commented `deploy` block in `docker-compose.yml` enables GPU passthrough
+  for Kokoro/A2F when the GPU frees up.
+- Real voice (Kokoro-82M) ships in the image and is the default engine
+  (`TTS_ENGINE=auto`). The first request downloads ~330 MB of weights into
+  the `models` volume (`HF_HOME=/models/hf`); rebuilds don't re-download.
+- nginx proxies `/ws` with the WebSocket upgrade headers (`frontend/nginx.conf`).
+
+## Configuration (backend env vars)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `TTS_ENGINE` | `auto` | `auto` / `stub` / `kokoro` |
+| `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
+| `A2F_BRIDGE_PATH` | *(empty)* | path to compiled A2F bridge binary |
+| `SAMPLE_RATE` | `24000` | TTS output sample rate |
+| `FACE_FPS` | `30` | face frame emission rate |
+| `FALLBACK_ON_ERROR` | `1` | fall back to rule-based if A2F fails |
+
+## Protocol
+
+WebSocket `/ws`, JSON text frames:
+
+| Dir | Type | Payload |
+|---|---|---|
+| C→S | `speak` | `{text, utt_id?}` |
+| C→S | `cancel` | barge-in |
+| S→C | `begin` | `{utt_id, sample_rate, shapes: ARKit52}` |
+| S→C | `sentence` | `{utt_id, index, duration_ms, audio_b64}` (WAV, 16-bit PCM mono) |
+| S→C | `face` | `{utt_id, t_ms, w: [52 floats]}` index-aligned to `shapes` |
+| S→C | `state` | `{state: thinking\|speaking\|idle}` |
+| S→C | `end` | `{utt_id}` |
+| S→C | `error` | `{message}` |
+
+Sync model: **audio clock is master**. The client schedules sentence WAVs on
+the Web Audio clock and applies face frames at `t0 + t_ms`, interpolating
+between the ~30 fps frames at the render rate. Barge-in flushes both buffers.
+
+## Swapping characters
+
+1. Drop an ARKit-rigged GLB into `frontend/public/characters/`.
+2. In the UI, pick "ARKit GLB" and enter `/characters/<name>.glb`
+   (or set `VITE_CHARACTER_GLB`).
+
+No code changes. The loader matches morph names case-insensitively and reports
+how many of the 52 shapes it matched (check the console).
+
+## Wiring up Audio2Face-3D
+
+See `backend/a2f-helper/README.md`. Short version: build a small C++ bridge
+against the Audio2Face-3D-SDK that takes a WAV and emits JSONL
+`{"t_ms": …, "w": [52 floats]}`, place it at a path, set `A2F_BRIDGE_PATH`,
+and the backend uses it automatically (with rule-based fallback).
+
+## Kokoro TTS (real voice)
+
+The Docker image ships Kokoro and uses it by default (`TTS_ENGINE=auto`).
+The first utterance downloads the Kokoro-82M weights (~330 MB) into the
+`models` volume. The image uses **CPU-only PyTorch** (the server GPU is
+reserved for other workloads); 82M runs comfortably on CPU.
+
+Local (non-Docker) install:
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu  # CPU-only torch
+pip install kokoro "misaki[en]" soundfile
+TTS_ENGINE=kokoro uvicorn app.main:app --port 8000
+```
+
+## Uncanny-valley test protocol
+
+This spike exists to make that call empirically:
+1. Run with **rule-based** source + procedural avatar (baseline sanity).
+2. Build the A2F bridge; run **A2F + 2–3 realistic ARKit GLB characters**
+   (Avaturn, Avatar SDK, TurboSquid) in this scene.
+3. Judge with the lighting as shipped here (ACES + 3-point). Flat lighting
+   unfairly penalizes realistic meshes — don't test A2F under bad light.
+4. Watch for: dead eyes (blinks are procedural here), still head (idle sway is
+   on), timing lag at utterance start, plastic skin.
+5. If photoreal loses → set the UI to a stylized GLB/VRM character. The
+   protocol doesn't change; add a VRM renderer behind `AvatarRenderer` later.
+
+## Known limitations (spike scope)
+
+- Stub TTS is tones, not speech (fallback only — the Docker image ships
+  Kokoro, so you should hear real voice by default).
+- Rule-based source uses a naive grapheme heuristic with estimated timing;
+  production should use TTS-frontend phoneme timings (misaki/espeak) or A2F.
+- Face frames stream to the client incrementally as the NIM produces them
+  (2026-12-23, "Level 1"), so the mouth tracks audio from the first
+  syllable; audio is still delivered as one WAV per sentence. Level 2
+  upgrade path: interleave TTS audio chunks as they are produced (design in
+  HANDOFF.md "Roadmap: Level 2").
+- Cancel takes effect between sentences, not mid-sentence.
+- No STT/agent loop yet — text input only. This is the face+sync spike;
+  the agent orchestrator slots into `orchestrator.py`.

@@ -1,0 +1,58 @@
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      # auto -> try Kokoro, fall back to stub tone TTS
+      TTS_ENGINE: ${TTS_ENGINE:-auto}
+      # auto -> use A2F bridge if A2F_BRIDGE_PATH exists, else rule-based
+      FACE_SOURCE: ${FACE_SOURCE:-auto}
+      A2F_BRIDGE_PATH: ${A2F_BRIDGE_PATH:-}
+      # Option A: containerized NIM (takes precedence over the bridge path):
+      A2F_NIM_URL: ${A2F_NIM_URL:-}
+      A2F_NIM_PROTO: ${A2F_NIM_PROTO:-proto/a2f3d.proto}
+      SAMPLE_RATE: "24000"
+      FACE_FPS: "30"
+      FALLBACK_ON_ERROR: "1"
+      # Debug: per-utterance face dumps for the lip-sync quality comparison
+      # (offline report: backend/scripts/face_report.py). On by default; the
+      # dump files land in ./dumps on the host.
+      FACE_DUMP_DIR: ${FACE_DUMP_DIR:-/dumps}
+      # kokoro 0.9.4 caches its ~330 MB weights via huggingface_hub under
+      # $HF_HOME -> inside the models volume, so rebuilds don't re-download.
+      HF_HOME: /models/hf
+    # The A2F-3D NIM serves on the host network (0.0.0.0:52000); this lets
+    # the backend container reach it as grpc://host.docker.internal:52000.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Cache TTS/A2F model weights here so image rebuilds don't re-download.
+      - models:/models
+      # Face quality dumps (FACE_DUMP_DIR=/dumps) -> host ./dumps
+      - ./dumps:/dumps
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    # ---- GPU passthrough (needed for Kokoro-on-GPU and the A2F bridge) ----
+    # Requires nvidia-container-toolkit on the host. The default stub/rule-based
+    # spike path is CPU-only and works without this.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  models:

@@ -1,0 +1,26 @@
+# Copy to a2f-service.conf and edit. Sourced by gpu-to-a2f.sh.
+# Pick ONE option.
+
+# OPTION A — NVIDIA Audio2Face-3D NIM container (no local build needed).
+# Requires: NGC_API_KEY exported in your shell (accept terms on the NGC page first).
+# Check the NGC container page for the current image tag and serving port before use.
+# Then point the backend at it (takes precedence over A2F_BRIDGE_PATH):
+#   FACE_SOURCE=a2f A2F_NIM_URL=grpc://localhost:<PORT>
+# The gRPC proto must be vendored at backend/proto/a2f3d.proto (or set
+# A2F_NIM_PROTO). Until the proto + call are wired, A2FNimSource raises
+# FaceSourceUnavailable and the factory falls back to the phoneme source.
+# Upstream launch is a TWO-service compose (one-shot TRT model gen, then serving),
+# image tag pinned upstream: nvcr.io/nim/nvidia/audio2face-3d:1.3
+#   git clone --depth 1 https://github.com/NVIDIA/Audio2Face-3D-Samples ~/a2f-samples
+# Serving port is NOT published by upstream compose: find it via `docker compose ps`
+# or service logs, then add a publish override so the backend container can reach it.
+A2F_LAUNCH_CMD='bash -c "cd $HOME/a2f-samples/quick-start && NGC_API_KEY=\"$NGC_API_KEY\" docker compose up -d"'
+
+# OPTION B — local bridge binary (backend/a2f-helper, built against the A2F SDK).
+# No container needed; instead point the backend at the binary and skip the launch:
+#   A2F_LAUNCH_CMD='true'
+# then in your shell/.env set:
+#   FACE_SOURCE=a2f  A2F_BRIDGE_PATH=/path/to/a2f_bridge
+
+# Placeholder so the script runs end-to-end before you commit to an option:
+A2F_LAUNCH_CMD='echo "[a2f-service.conf] no launch command configured; GPU freed but A2F not started"'

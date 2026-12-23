@@ -1,0 +1,30 @@
+# Core (spike runs with just these)
+fastapi>=0.111
+uvicorn[standard]>=0.30
+numpy>=1.26
+pydantic>=2.7
+
+# Real TTS (Kokoro-82M). ~330 MB model cached at $HF_HOME (/models/hf in Docker,
+# so rebuilds don't re-download). CPU works fine for 82M; GPU optional.
+#
+# NOTE (Linux): plain `pip install torch` pulls the multi-GB CUDA build.
+# For CPU-only, install torch first from the CPU index — pinned to 2.7.1
+# because kokoro 0.9.4 needs torch.jit.script (removed in torch 2.16+):
+#   pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+# (the backend Dockerfile already does this)
+# Pinned: verified against the kokoro 0.9.4 API. Newer majors may change it —
+# bump deliberately (KPipeline(lang_code, repo_id, model, trf, en_callable, device)).
+kokoro==0.9.4
+misaki[en]==0.9.4
+soundfile>=0.12
+#
+# Optional — better phoneme timing for the rule-based path (needs espeak-ng
+# system package on Debian/Ubuntu: apt-get install espeak-ng):
+#   phonemizer>=3.2
+#
+# NOTE: Audio2Face-3D is NOT a pip install — it's the C++/CUDA SDK, integrated
+# via the bridge binary. See a2f-helper/README.md.
+
+# Audio2Face-3D NIM gRPC client (compiled protos wheel + runtime)
+grpcio
+./proto/wheels/nvidia_ace-1.2.0-py3-none-any.whl

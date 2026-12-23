@@ -1,0 +1,24 @@
+# Node / frontend build output (the Docker image builds from source)
+node_modules/
+frontend/dist/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Face dumps are per-session measurement artifacts (several MB, root-owned,
+# reproducible). Keep the docs and every *baseline* recording: the A/B
+# ground rule is "first recording is the baseline" and dump_utterance.py
+# --reuse replays a baseline's audio for apples-to-apples comparisons.
+dumps/*
+!dumps/README.md
+!dumps/*baseline*.json
+
+# OS / editor cruft
+.DS_Store
+*.log
