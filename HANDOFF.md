@@ -271,6 +271,24 @@ runs on this box at all (coding happens via third-party API). Consequences:
   Test actor deleted - the user saves their own liked config via the UI.
 
 ## Open items (priority order)
+0. DISCOVERY (2026-12-24 evening, pre-diffusion work): the NIM has been
+   serving JAMES_v2.3 all along, not claire - the samples-repo configs are
+   NIM 2.0 SCHEMA (nested inference_type/regression_model/diffusion_model)
+   but image 1.3's parsers read the FLAT a2f.inference_model_id, which
+   those configs never set, so the mounted config deep-merges over the
+   image default (james_v2.3 + james_topo2 blendshapes). PROOF: service
+   log "Will use A2F stylization ids: inference_model_id=james_v2.3",
+   init generated /tmp/a2x/james_v2.3.trt. A2F_3D_MODEL_NAME=claire never
+   took effect. Consequences: (a) all "claire defaults" baselines in the
+   dump history are actually james-with-claire-YAML-face-params - the
+   param A/B deltas remain VALID (fixed model, params varied); (b) model
+   switching on 1.3 requires the 1.3 FLAT schema (a2f.inference_model_id:
+   claire_v2.3|mark_v2.3|james_v2.3 + blendshape_id + tongue ids - see
+   /opt/sample_configs/claire_stylization_config.yaml in the image); (c)
+   the 2.0-schema diffusion configs (multi_v3.2) cannot work on 1.3 - the
+   only bundled diffusion net is james-diffusion_v0.1 (james identity,
+   2 diffusion steps, outputs geometry; network_info.json in
+   /data/a2f/nets_fullface/james-diffusion_v0.1).
 1. DONE this session: image pull, NIM up (init chmod fix), port resolved
    (host 52000), backend on NIM source, debug tooling, baseline + NIM dumps,
    A/B delta reported.
@@ -282,15 +300,30 @@ runs on this box at all (coding happens via third-party API). Consequences:
    Then A/B visually against arkit52.glb with the standard sentence.
 4. Try the REAL stylization models (mark/james weights, not just their
    param presets - that audition already shipped, see Current state):
-   A2F_3D_MODEL_NAME=<m> docker compose up -d in ~/a2f-samples/quick-start,
-   then re-run dump_utterance --reuse + report (same standard sentence).
+   on image 1.3 this needs a 1.3-FLAT-SCHEMA config (see open item 0):
+   a2f.inference_model_id: mark_v2.3 + blendshape_id: mark_topo1_v2.3 +
+   tongue ids from /data/a2f-sdk-blendshape/ - drop it in
+   ~/a2f-samples/quick-start/configs/ as <name>_stylization_config.yaml and
+   A2F_3D_MODEL_NAME=<name> docker compose up -d (init regenerates TRT;
+   a2f-3d-init-data must stay world-writable). Then re-run
+   dump_utterance --reuse + report (same standard sentence + voice).
    NOTE: this restarts the NIM - coordinate with whoever is judging.
-   Also untried: diffusion inference (configs/<m>_diffusion_*.yaml,
-   inference_type: diffusion, needs TRT regen, GPU cost unknown).
+5. DIFFUSION AUDITION (user's curiosity: naturalness of diffusion vs
+   regression): on 1.3 = flat-schema config with
+   inference_model_id: james-diffusion_v0.1 (the ONLY bundled diffusion
+   net; james identity) - honest comparison is james-regression vs
+   james-diffusion (same identity, different inference type). multi_v3.2
+   (identity-conditioned, what the 2.0 configs reference) needs a NIM 2.x
+   upgrade: ~36 GB image, 2.0 config schema, NIM_MANIFEST_PROFILE
+   mechanics, re-validate the 1.2.0 proto wheel. Measure latency after
+   any switch: ws_stream_probe (Level 1 margin was large under regression;
+   diffusion cost unknown).
 5. Blendshape quirk layer (experiment 5): per-shape multipliers/offsets via
    A2F_FACE_PARAMS-style config or a UI control (JawOpen/MouthSmile have
    the strongest visual impact per the proto notes; blinkStrength/
-   blinkOffset are per-request keys not used by any preset yet).
+   blinkOffset are per-request keys not used by any preset yet). NOTE:
+   multipliers shipped 2026-12-24 (tuning panel + custom actors); what
+   remains here is OFFSETS (resting-pose quirks) + per-character overlays.
 6. Wheel is 1.2.0 vs image 1.3: no drift seen on ProcessAudioStream; if any
    other call errors on schema, recompile vendored protos with upstream
    proto/generate_code_from_protos.py inside the backend container.
