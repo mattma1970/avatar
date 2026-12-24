@@ -31,6 +31,12 @@ class FaceSignalSource(Protocol):
         """Produce face frames for one sentence. Raises FaceSourceUnavailable."""
         ...
 
+    # Optional capabilities (duck-typed by the orchestrator, never required):
+    #   generate_stream(text, audio) -> batches of frames as produced
+    #     (Level 1 streaming; whole-batch generate() is the collector).
+    #   set_style(preset) -> switch motion style for subsequent streams
+    #     (NIM per-request face params; raises ValueError on unknown names).
+
 
 def neutral_frame(t_ms: float = 0.0) -> FaceFrame:
     return FaceFrame(t_ms=t_ms, weights=[0.0] * len(ARKIT_SHAPES))

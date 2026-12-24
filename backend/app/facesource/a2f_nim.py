@@ -37,6 +37,7 @@ from typing import Iterator
 from ..arkit import ARKIT_SHAPES
 from ..config import settings
 from ..tts.base import SentenceAudio
+from .a2f_styles import resolve_actor, resolve_style, validate_controls
 from .base import FaceFrame, FaceSourceUnavailable
 
 log = logging.getLogger(__name__)
@@ -53,7 +54,11 @@ class A2FNimSource:
             raise FaceSourceUnavailable(f"A2F_NIM_URL malformed: {url!r}")
         try:
             import grpc
-            from nvidia_ace.a2f.v1_pb2 import AudioWithEmotion
+            from nvidia_ace.a2f.v1_pb2 import (
+                AudioWithEmotion,
+                BlendShapeParameters,
+                FaceParameters,
+            )
             from nvidia_ace.audio.v1_pb2 import AudioHeader
             from nvidia_ace.controller.v1_pb2 import AudioStream, AudioStreamHeader
             from nvidia_ace.services.a2f_controller.v1_pb2_grpc import (
@@ -61,6 +66,12 @@ class A2FNimSource:
             )
         except Exception as exc:  # missing wheel / grpcio
             raise FaceSourceUnavailable(f"NIM client deps missing: {exc}") from exc
+        # Per-request expressiveness (experiment 2026-12-24): face params ride
+        # on every AudioStreamHeader, so a style can be auditioned/changed
+        # without touching the NIM. None = server YAML defaults (old path).
+        # The startup style (A2F_STYLE/A2F_FACE_PARAMS) is the default; the
+        # live UI can switch it per session via set_style() (orchestrator
+        # forwards the speak message's "style" field).
         self.timeout_s = timeout_s
         self._stub = A2FControllerServiceStub(
             grpc.insecure_channel(f"{m.group(1)}:{m.group(2)}"))
@@ -68,17 +79,98 @@ class A2FNimSource:
         self._AudioStreamHeader = AudioStreamHeader
         self._AudioHeader = AudioHeader
         self._AudioWithEmotion = AudioWithEmotion
+        self._FaceParameters = FaceParameters
+        self._BlendShapeParameters = BlendShapeParameters
         self._index = {n.lower(): i for i, n in enumerate(ARKIT_SHAPES)}
+        # UI tuning-panel overlay (set_controls): layered on top of the
+        # active preset/actor; None/empty = actor only. Cleared by sending a
+        # speak message without face_params/bs_multipliers.
+        self.custom_face_params: dict[str, float] = {}
+        self.custom_bs_multipliers: dict[str, float] = {}
+        self._style_label: str | None = None
+        self.set_style(settings.a2f_style or None)
+
+    def set_style(self, preset: str | None) -> None:
+        """Set the actor used for subsequent streams (builtin preset id or
+        saved custom actor id; see a2f_styles.resolve_actor).
+
+        None/'' restores the startup default (A2F_STYLE). Raises ValueError
+        for unknown names — callers (orchestrator) log and keep the current
+        actor. self.name tracks the active actor so dumps and /health
+        record which motion produced them.
+        """
+        eff = (preset or "").strip().lower() or settings.a2f_style
+        try:
+            actor = resolve_actor(eff)
+        except ValueError:
+            raise
+        if actor is not None:
+            self.style_params = actor["face"] or {}
+            self.style_bs = dict(actor["bs"])
+            self._style_label = actor["label"]
+            log.info("A2F actor %s: face=%s bs=%s", self._style_label,
+                     self.style_params, self.style_bs)
+        else:
+            # No named actor: env-only overrides still apply (A2F_FACE_PARAMS
+            # without A2F_STYLE), else server YAML defaults.
+            env_only = resolve_style("", settings.a2f_face_params)
+            self.style_params = env_only or {}
+            self.style_bs = {}
+            self._style_label = "custom" if env_only else None
+        self._refresh_name()
+
+    def set_controls(self, face_params: dict[str, float] | None,
+                     bs_multipliers: dict[str, float] | None) -> None:
+        """Set the UI tuning overlay for subsequent streams.
+
+        Values must already be validated/clamped (orchestrator runs
+        validate_controls). Empty dicts or None clear the overlay — preset
+        motion only. Applies on the NEXT sentence (the NIM generates per
+        utterance), which the panel states in its hint text.
+        """
+        self.custom_face_params = dict(face_params or {})
+        self.custom_bs_multipliers = dict(bs_multipliers or {})
+        self._refresh_name()
+        if self.custom_face_params or self.custom_bs_multipliers:
+            log.info("A2F tuning overlay: face=%s bs=%s",
+                     self.custom_face_params, self.custom_bs_multipliers)
+
+    def _refresh_name(self) -> None:
+        base = "audio2face-3d-nim"
+        tuned = bool(self.custom_face_params or self.custom_bs_multipliers)
+        label = self._style_label or \
+            ("custom" if (self.style_params or self.style_bs or tuned) else "")
+        if not label:
+            self.name = base
+        else:
+            if tuned:
+                label += "+tuned"
+            self.name = f"{base}[{label}]"
 
     # -- protocol ---------------------------------------------------------
     def _requests(self, pcm: bytes, sr: int) -> Iterator:
         A = self._AudioStream
+        # Actor params (builtin preset or saved custom actor) overlaid with
+        # the UI tuning panel (overlay wins per key); blendshape multipliers
+        # = actor bs ∪ overlay. Sent per stream — changes apply next sentence.
+        float_params = dict(self.style_params)
+        float_params.update(self.custom_face_params)
+        bs_params = dict(self.style_bs)
+        bs_params.update(self.custom_bs_multipliers)
+        header_kw = {}
+        if float_params:
+            header_kw["face_params"] = self._FaceParameters(
+                float_params=float_params)
+        if bs_params:
+            header_kw["blendshape_params"] = self._BlendShapeParameters(
+                bs_weight_multipliers=bs_params)
         yield A(audio_stream_header=self._AudioStreamHeader(
             audio_header=self._AudioHeader(
                 audio_format=self._AudioHeader.AUDIO_FORMAT_PCM,
                 channel_count=1,
                 samples_per_second=sr,
-                bits_per_sample=16)))
+                bits_per_sample=16),
+            **header_kw))
         for i in range(0, len(pcm), _CHUNK_BYTES):
             yield A(audio_with_emotion=self._AudioWithEmotion(
                 audio_buffer=pcm[i:i + _CHUNK_BYTES]))

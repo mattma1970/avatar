@@ -7,7 +7,23 @@ import { UtterancePlayer } from "./audio/player";
 import { AvatarSocket, defaultWsUrl } from "./net/ws";
 import { STATE_META, type AgentState } from "./state/status";
 import { createFaceHud, type FaceHud } from "./debug/hud";
+import ActorPanel, { type PanelCatalog } from "./ui/ActorPanel";
 import "./styles.css";
+
+// Character selection persists across reloads (judging sessions involve a
+// lot of refreshes; re-typing the GLB path each time is friction).
+const recall = (key: string): string | null => {
+  try { return localStorage.getItem(key); } catch { return null; }
+};
+const remember = (key: string, value: string) => {
+  try { localStorage.setItem(key, value); } catch { /* private mode: skip */ }
+};
+
+interface ActorStyle { id: string; label: string; note?: string; base?: string; params?: Record<string, number>; bs_params?: Record<string, number>; custom?: boolean; }
+interface StylesResponse { default?: string; styles?: ActorStyle[]; controls?: PanelCatalog; }
+interface SavedPanel { actor: string; face: Record<string, number>; bs: Record<string, number>; dirty: boolean; }
+/** fetchStyles result: styles guaranteed present. */
+type LoadedStyles = { default: string; styles: ActorStyle[]; controls?: PanelCatalog };
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -24,8 +40,22 @@ export default function App() {
   const [ttfaMs, setTtfaMs] = useState<number | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [characterKind, setCharacterKind] = useState<AvatarKind>("glb");
-  const [glbUrl, setGlbUrl] = useState(DEFAULT_CHARACTER_GLB);
+  const [characterKind, setCharacterKind] = useState<AvatarKind>(
+    () => (recall("character.kind") === "procedural" ? "procedural" : "glb"));
+  const [glbUrl, setGlbUrl] = useState(
+    () => recall("character.glb") || DEFAULT_CHARACTER_GLB);
+  // Voice selection (Kokoro voice packs; list fetched from the backend).
+  const [voices, setVoices] = useState<Array<{ id: string; label: string }>>([]);
+  const [voice, setVoice] = useState(() => recall("character.voice") || "");
+  // Actor selection (A2F motion-style presets; NIM face source only).
+  const [actorStyles, setActorStyles] = useState<ActorStyle[]>([]);
+  const [actor, setActor] = useState(() => recall("character.actor") || "");
+  // Actor tuning panel: slider overlay on top of the selected preset.
+  const [panelCatalog, setPanelCatalog] = useState<PanelCatalog | null>(null);
+  const [showPanel, setShowPanel] = useState(true);
+  const [faceValues, setFaceValues] = useState<Record<string, number>>({});
+  const [bsValues, setBsValues] = useState<Record<string, number>>({});
+  const [panelDirty, setPanelDirty] = useState(false);
   const [avatarScale, setAvatarScale] = useState(1);
   const scaleRef = useRef(1);
   // Debug HUD (lip-sync quality judging): playhead + top weights.
@@ -112,6 +142,120 @@ export default function App() {
     }
   }, [showHud]);
 
+  // ---- voice + actor lists (mount once; empty list -> no dropdown) ----
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/voices")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { engine?: string; default?: string; voices?: Array<{ id: string; label: string }> } | null) => {
+        if (cancelled || !data?.voices?.length) return;
+        const list = data.voices;
+        setVoices(list);
+        // Keep the remembered selection if it is still offered, else adopt
+        // the server default.
+        setVoice((v) =>
+          v && list.some((x) => x.id === v) ? v : (data.default ?? ""));
+      })
+      .catch(() => { /* backend unreachable: selector stays hidden */ });
+
+    void (async () => {
+      const data = await fetchStyles();
+      if (cancelled || !data) return;
+      const stored = recall("character.actor") || "";
+      const chosen = stored && data.styles.some((s) => s.id === stored)
+        ? stored : (data.default ?? "");
+      setActor(chosen);
+      // Panel: restore a dirty overlay saved for THIS actor, else start
+      // clean from the chosen actor's values.
+      let saved: SavedPanel | null = null;
+      try {
+        const raw = recall("character.panel");
+        if (raw) saved = JSON.parse(raw) as SavedPanel;
+      } catch { saved = null; }
+      if (data.controls && saved?.dirty && saved.actor === chosen) {
+        setFaceValues(saved.face);
+        setBsValues(saved.bs);
+        setPanelDirty(true);
+      } else {
+        initPanel(chosen, data.styles, data.controls ?? null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  /** Fetch the actor list + control catalog (also used after saving). */
+  const fetchStyles = async (): Promise<LoadedStyles | null> => {
+    try {
+      const r = await fetch("/api/styles");
+      if (!r.ok) return null;
+      const data = await r.json() as StylesResponse;
+      if (!data?.styles?.length) return null;
+      setActorStyles(data.styles);
+      if (data.controls) setPanelCatalog(data.controls);
+      return { default: data.default ?? "", styles: data.styles,
+               controls: data.controls };
+    } catch { return null; }
+  };
+
+  /** Reset the panel sliders to an actor's values (also used on actor swap). */
+  const initPanel = (styleId: string, list: ActorStyle[], cat: PanelCatalog | null) => {
+    const st = list.find((s) => s.id === styleId);
+    if (!st || !cat) return;
+    setFaceValues({ ...st.params });
+    const savedBs = st.bs_params ?? {};
+    setBsValues(Object.fromEntries(
+      cat.bs_multipliers.map((c) => [c.key, savedBs[c.key] ?? cat.bs_default])));
+    setPanelDirty(false);
+  };
+
+  const resetPanel = () => initPanel(actor, actorStyles, panelCatalog);
+
+  /** Persist the current slider state as a named custom actor (server-side). */
+  const saveActor = async (name: string) => {
+    try {
+      const cur = actorStyles.find((s) => s.id === actor);
+      const r = await fetch("/api/styles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          base: cur?.base ?? actor,   // custom actors chain to their builtin base
+          face_params: faceValues,
+          bs_multipliers: bsValues,
+        }),
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => null);
+        throw new Error(e?.detail ?? `save failed (${r.status})`);
+      }
+      const { saved } = await r.json() as { saved: { id: string } };
+      const data = await fetchStyles();
+      if (data) {
+        setActor(saved.id);
+        remember("character.actor", saved.id);
+        initPanel(saved.id, data.styles, data.controls ?? panelCatalog);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const onFace = (key: string, value: number) => {
+    setFaceValues((v) => ({ ...v, [key]: value }));
+    setPanelDirty(true);
+  };
+  const onBs = (key: string, value: number) => {
+    setBsValues((v) => ({ ...v, [key]: value }));
+    setPanelDirty(true);
+  };
+
+  // Persist the panel overlay with the actor it belongs to.
+  useEffect(() => {
+    if (!panelCatalog) return;
+    remember("character.panel", JSON.stringify(
+      { actor, face: faceValues, bs: bsValues, dirty: panelDirty }));
+  }, [actor, faceValues, bsValues, panelDirty, panelCatalog]);
+
   // ---- websocket (mount once) ----
   useEffect(() => {
     const ensurePlayer = () => {
@@ -174,7 +318,12 @@ export default function App() {
     setTtfaMs(null);
     setError(null);
     setStatus("thinking");
-    socketRef.current.sendSpeak(trimmed);
+    socketRef.current.sendSpeak(trimmed, {
+      voice: voice || undefined,
+      style: actor || undefined,
+      faceParams: panelDirty ? faceValues : undefined,
+      bsMultipliers: panelDirty ? bsValues : undefined,
+    });
     setText("");
   };
 
@@ -203,9 +352,31 @@ export default function App() {
           />
           HUD
         </label>
+        <label className="hud-toggle" title="Actor tuning panel: face-param dials + blendshape multipliers (applies from the next sentence)">
+          <input
+            type="checkbox"
+            checked={showPanel}
+            onChange={(e) => setShowPanel(e.target.checked)}
+          />
+          Tune
+        </label>
       </div>
 
       {showHud && <div ref={hudMountRef} className="face-hud-mount" />}
+
+      {showPanel && panelCatalog && (
+        <ActorPanel
+          catalog={panelCatalog}
+          faceValues={faceValues}
+          bsValues={bsValues}
+          presetLabel={actor}
+          dirty={panelDirty}
+          onFace={onFace}
+          onBs={onBs}
+          onReset={resetPanel}
+          onSave={(name) => void saveActor(name)}
+        />
+      )}
 
       {error && <div className="error" onClick={() => setError(null)}>{error}</div>}
 
@@ -215,7 +386,11 @@ export default function App() {
             Character:{" "}
             <select
               value={characterKind}
-              onChange={(e) => setCharacterKind(e.target.value as AvatarKind)}
+              onChange={(e) => {
+                const v = e.target.value as AvatarKind;
+                setCharacterKind(v);
+                remember("character.kind", v);
+              }}
             >
               <option value="procedural">Procedural placeholder</option>
               <option value="glb">ARKit GLB</option>
@@ -227,7 +402,43 @@ export default function App() {
               placeholder="/characters/your-model.glb"
               value={glbUrl}
               onChange={(e) => setGlbUrl(e.target.value)}
+              onBlur={() => remember("character.glb", glbUrl)}
             />
+          )}
+          {voices.length > 0 && (
+            <label>
+              Voice:{" "}
+              <select
+                value={voice}
+                title="Kokoro voice pack (first use of a voice downloads a few MB, then cached)"
+                onChange={(e) => {
+                  setVoice(e.target.value);
+                  remember("character.voice", e.target.value);
+                }}
+              >
+                {voices.map((v) => (
+                  <option key={v.id} value={v.id}>{v.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {actorStyles.length > 0 && (
+            <label>
+              Actor:{" "}
+              <select
+                value={actor}
+                title="A2F motion style (face params sent per request — no NIM restart)"
+                onChange={(e) => {
+                  setActor(e.target.value);
+                  remember("character.actor", e.target.value);
+                  initPanel(e.target.value, actorStyles, panelCatalog);
+                }}
+              >
+                {actorStyles.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            </label>
           )}
           <label className="scale">
             Scale:

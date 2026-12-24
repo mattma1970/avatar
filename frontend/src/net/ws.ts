@@ -2,7 +2,8 @@
  * AvatarSocket — WebSocket client for the avatar backend.
  *
  * Protocol (JSON text frames):
- *   Client -> Server:  {type:"speak", text, utt_id} | {type:"cancel"} | {type:"ping"}
+ *   Client -> Server:  {type:"speak", text, utt_id, voice?, style?,
+ *                       face_params?, bs_multipliers?} | {type:"cancel"} | {type:"ping"}
  *   Server -> Client:  {type:"begin", utt_id, sample_rate, shapes}
  *                      {type:"sentence", utt_id, index, duration_ms, audio_b64}
  *                      {type:"face", utt_id, frames:[[t_ms, w0..w51], ...]}  (batched)
@@ -66,9 +67,20 @@ export class AvatarSocket {
     };
   }
 
-  sendSpeak(text: string): string {
+  sendSpeak(text: string, opts?: {
+    voice?: string; style?: string;
+    faceParams?: Record<string, number>;
+    bsMultipliers?: Record<string, number>;
+  }): string {
     const uttId = (crypto.randomUUID?.() ?? String(Date.now()));
-    this.ws?.send(JSON.stringify({ type: "speak", text, utt_id: uttId }));
+    const payload: Record<string, unknown> = { type: "speak", text, utt_id: uttId };
+    if (opts?.voice) payload.voice = opts.voice;
+    if (opts?.style) payload.style = opts.style;
+    // Tuning-panel overlay: sent only when the user has customized the
+    // sliders (dirty). Absent fields clear the overlay server-side.
+    if (opts?.faceParams) payload.face_params = opts.faceParams;
+    if (opts?.bsMultipliers) payload.bs_multipliers = opts.bsMultipliers;
+    this.ws?.send(JSON.stringify(payload));
     return uttId;
   }
 

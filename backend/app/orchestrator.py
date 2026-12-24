@@ -30,6 +30,8 @@ from .config import settings
 from .facedump import UtteranceDump
 from .facesource import (FaceFrame, FaceSourceUnavailable, get_face_source)
 from .tts import SentenceAudio, get_tts, split_sentences
+from .tts.voices import VOICE_IDS
+from .facesource.a2f_styles import validate_controls
 
 log = logging.getLogger(__name__)
 
@@ -72,8 +74,48 @@ class WsSession:
                 await self.ws.send_json(P.error_msg("speak requires non-empty 'text'"))
                 return
             utt_id = msg.get("utt_id") or uuid.uuid4().hex[:12]
+            # Optional per-request voice override (UI dropdown). Validated
+            # against the catalog so arbitrary strings never reach Kokoro's
+            # voice loader (which would raise mid-utterance).
+            voice = msg.get("voice")
+            if voice is not None:
+                voice = str(voice)
+                if voice not in VOICE_IDS:
+                    if voice:
+                        log.warning("ignoring unknown voice %r (not in catalog)", voice)
+                    voice = None
+            # Optional actor/style override (UI dropdown) — only sources that
+            # implement set_style() (the NIM) honour it; others ignore it.
+            style = msg.get("style")
+            set_style = getattr(self.face, "set_style", None)
+            if style is not None and set_style is not None:
+                try:
+                    set_style(str(style))
+                except ValueError as exc:
+                    log.warning("ignoring bad style %r (%s)", style, exc)
+            # Optional tuning-panel overlay (UI sliders): face params +
+            # blendshape multipliers layered on the preset. Validated and
+            # clamped against the control catalog; absent fields CLEAR the
+            # overlay (back to preset-only) so the client can send its full
+            # state on every speak. Only set_controls() sources honour it.
+            set_controls = getattr(self.face, "set_controls", None)
+            if set_controls is not None:
+                fp, bs = msg.get("face_params"), msg.get("bs_multipliers")
+                if fp is None and bs is None:
+                    if getattr(self.face, "custom_bs_multipliers", None) or \
+                       getattr(self.face, "custom_face_params", None):
+                        set_controls(None, None)  # panel reset client-side
+                else:
+                    try:
+                        face_p, bs_m, warns = validate_controls(
+                            fp if fp is not None else {}, bs if bs is not None else {})
+                        for w in warns:
+                            log.warning("tuning panel: dropped %s", w)
+                        set_controls(face_p, bs_m)
+                    except TypeError as exc:
+                        log.warning("ignoring bad tuning payload (%s)", exc)
             self._cancel.clear()
-            await self._speak(utt_id, text)
+            await self._speak(utt_id, text, voice)
         elif kind == "cancel":
             self._cancel.set()
             log.info("cancel requested")
@@ -82,7 +124,7 @@ class WsSession:
         else:
             await self.ws.send_json(P.error_msg(f"unknown message type: {kind!r}"))
 
-    async def _speak(self, utt_id: str, text: str) -> None:
+    async def _speak(self, utt_id: str, text: str, voice: str | None = None) -> None:
         sentences = split_sentences(text)
         if not sentences:
             await self.ws.send_json(P.error_msg("nothing to speak"))
@@ -99,7 +141,7 @@ class WsSession:
                     log.info("utterance %s cancelled after %d sentence(s)", utt_id, i)
                     return
 
-                audio = await run_in_threadpool(self.tts.synthesize, sentence)
+                audio = await run_in_threadpool(self.tts.synthesize, sentence, voice)
                 await self.ws.send_json(P.sentence_msg(utt_id, i, audio.duration_ms, audio.wav_bytes))
 
                 frames = await self._face_frames(utt_id, sentence, audio, offset_ms)

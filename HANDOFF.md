@@ -1,5 +1,5 @@
 # HANDOFF NOTES - next agent (opencode + third-party coding model)
-Date: 2026-12-23. Supersedes earlier drafts of this file.
+Date: 2026-12-24 (session 2: RPM character support + voice selector). Supersedes earlier drafts.
 
 ## Mission
 Improve the avatar's lip-sync quality. Established by audit: the head model
@@ -103,6 +103,172 @@ runs on this box at all (coding happens via third-party API). Consequences:
   Default character is now the ARKit GLB head (/characters/arkit52.glb,
   2026-12-23 evening) instead of the procedural placeholder - matches the
   test protocol (judge the NIM on the real 52-morph head).
+- USER'S OWN AVATAR ADDED + MADE WORKING (2026-12-24 session): the user
+  dropped in a Ready Player Me full-body export
+  frontend/public/characters/Matt/{Matt.glb, MattAnimations.glb} (untracked).
+  Matt.glb: 67 morphs per mesh, ALL 52 ARKit shapes incl. tongueOut; morphs
+  live on EyeLeft/EyeRight/Wolf3D_Head/Wolf3D_Teeth/Wolf3D_Beard (beard only
+  32/52 - no eye/brow shapes, fine). MattAnimations.glb = RPM skeletal
+  animation export (idle/walk clips, zero morphs) - unused for lip-sync,
+  kept for possible idle body animation later.
+  Two frontend changes were needed (both shipped + image rebuilt):
+  1. ARKitGLBAvatar now drives EVERY morph-carrying mesh, each with its own
+     shape->index map (old code drove only the FIRST morph mesh, which for
+     Matt is EyeLeft -> mouth would have been frozen; README's "drop in a
+     GLB, no code changes" promise now actually holds for RPM assets).
+  2. Auto-frame now frames the UNION of morph meshes (the animated head
+     region) instead of the whole scene: head-only assets (arkit52.glb)
+     behave identically (single morph mesh = whole asset); full-body
+     characters get a head-filling frame with the body hanging below
+     (Matt: scale 2.30x, eye anchor y=1.708 vs real eyes 1.71-1.74).
+  Also: character picker choice persists (localStorage character.kind /
+  character.glb, saved on blur - judging sessions involve reloads), and the
+  frontend image was rebuilt so /characters/Matt/Matt.glb actually serves
+  (before: built pre-drop, nginx served the SPA fallback instead).
+  Browser console on Matt load should say: "matched 52/52 ARKit shapes
+  across 5 mesh(es): EyeLeft 52, EyeRight 52, Wolf3D_Head 52,
+  Wolf3D_Teeth 52, Wolf3D_Beard 32".
+  SECOND RPM CHARACTER ADDED (2026-12-24): frontend/public/characters/AfroMale/
+  (AfroMale.glb + AfroMaleAnimationsv3.glb, user-dropped). Same RPM layout
+  (67 morphs on EyeLeft/EyeRight/Wolf3D_Head/Wolf3D_Teeth, all 52 ARKit, no
+  beard mesh); head region y 1.52-1.83 identical to Matt -> same framing
+  (scale 2.30x, eye anchor 1.708). Animationsv3 = pure animation export, no
+  meshes, unused. Frontend rebuilt + verified serving (200, full bytes).
+  Console on load: "matched 52/52 across 4 mesh(es)".
+  Character swap is CLIENT-side only: same NIM face stream, same dumps - no
+  re-dumping needed; judging Matt vs arkit52 is purely visual. NOT yet
+  judged in a browser as of handoff write.
+- VOICE SELECTOR SHIPPED (2026-12-24 session, same day): Matt needed a male
+  voice; KokoroTTS was hardcoded af_heart (American female).
+  - Catalog: backend/app/tts/voices.py - the 28 ENGLISH Kokoro packs
+    (am_*/af_*/bm_*/bf_*; other languages need their own KPipeline G2P).
+    NO Australian voices exist in Kokoro-82M (English = US/UK only);
+    closest male read: bm_george/bm_daniel/bm_fable/bm_lewis. Told the user.
+  - Protocol: speak message takes optional "voice" (validated against the
+    catalog in orchestrator; unknown -> warning + engine default, never
+    reaches Kokoro's loader); TTSEngine.synthesize(sentence, voice=None);
+    KPipeline takes voice per call and caches packs (verified end-to-end:
+    af_heart vs am_michael vs bm_george all synthesized distinct WAVs).
+    am_michael + bm_george packs are now pre-cached in the models volume.
+  - GET /voices -> {engine, default, voices:[{id,name,accent,gender,label}]}
+    (empty list for the stub engine; UI hides the dropdown). nginx already
+    proxied /api/* -> backend, so the UI fetches /api/voices; vite dev
+    proxy gained /api too.
+  - UI: "Voice:" dropdown in the bottom bar next to the character picker,
+    labels like "George · UK male"; persisted in localStorage
+    (character.voice) like the character choice; sent with every speak.
+  - Backend + frontend images rebuilt, live, verified: /voices via nginx
+    (28 voices), WS speak with voice=am_michael streams fine, xx_bogus
+    falls back to af_heart with a warning.
+  - A/B NOTE: voice changes the audio -> changes NIM input. For FACE A/B
+    comparisons keep the voice fixed (ground rule: same sentence AND same
+    voice). Voice A/B (which voice suits Matt) is a separate, subjective
+    test.
+- A2F EXPRESSIVENESS LAYERS mapped (2026-12-24): five knobs exist.
+  (1) actor presets claire/mark/james = different motion param sets (mark:
+  input_strength 1.3, lower_face_strength 1.4, lower_face_smoothing 0.0023
+  vs claire 0.006, heavy lids, lips apart) - per-request via gRPC header;
+  (2) regression vs diffusion inference (server YAML, restart);
+  (3) A2E emotion engine (already ON; emotion_strength 0.6, 10 emotions,
+  forceable via AudioWithEmotion preferred emotions - we send none);
+  (4) FaceParameters.float_params per request (the expressiveness dials);
+  (5) BlendShapeParameters per-shape gain/offset (the quirk layer;
+  proto notes JawOpen/MouthSmile have strongest visual impact).
+  KEY ARCHITECTURE FACT: layers 3-5 ride on the AudioStreamHeader of EVERY
+  ProcessAudioStream call -> per-utterance switching with NO NIM restart.
+  Only model identity + regression/diffusion need a restart. Caveat:
+  input_strength exists only in the server YAML (not per-request).
+- EXPERIMENT 1 DONE + ACTOR SELECTOR SHIPPED (2026-12-24):  - backend/app/facesource/a2f_styles.py: presets (verbatim from the
+    quick-start YAMLs, snake->camel key translation) + resolve_style() +
+    STYLE_META labels. A2F_STYLE / A2F_FACE_PARAMS env (compose passes
+    them); unknown names/keys fail LOUDLY at startup.
+  - a2f_nim.py: style params attach to the AudioStreamHeader per stream;
+    set_style(preset) switches at runtime (orchestrator forwards the speak
+    message's "style" field; unknown -> warning + keep current);
+    self.name tracks the active style so DUMPS + /health record it
+    (e.g. source: "audio2face-3d-nim[mark]") - A/B bookkeeping for free.
+  - GET /styles (nginx /api/styles): presets + default; empty list when
+    the NIM is not the active source (UI hides the dropdown).
+  - UI: "Actor:" dropdown next to Voice (labels like "Mark · expressive"),
+    localStorage character.actor, sent on every speak. Backend default
+    comes from A2F_STYLE; .env pins A2F_STYLE=mark (durable across bare
+    `docker compose up -d`).
+  - VERIFIED: (a) no-style path regression - dump_utterance --reuse on the
+    baseline audio is BYTE-IDENTICAL to the 20261223T222407 recheck
+    (126/126 frames, 0 mismatches); (b) header params are HONORED by the
+    server (mark-style run differs from no-style in 126/126 frames);
+    (c) A/B same audio, claire defaults vs mark params:
+      jawOpen peak 0.56 -> 0.68, motion 1.22 -> 1.46/s,
+      mouth energy 4.99 -> 6.37/s, shapes 35 -> 37,
+      jawOpen corr(env) +0.43 -> +0.43 (sync fidelity preserved!)
+    (d) live switching james/bogus/mark through the WS: dumps label each,
+    bogus warns + keeps current, /health follows.
+- TUNING PANEL SHIPPED (2026-12-24, "sliders for actor parameters"):
+  hybrid design — blendshape multipliers ALONE would be insufficient (the
+  presets differ only via face params; smoothing/strength aren't per-shape;
+  blink is blinkStrength) so the panel has both layers, overlaid on the
+  selected actor preset:
+  - 9 face-param dials (a2f_styles.FACE_CONTROLS): lower/upperFaceStrength,
+    lower/upperFaceSmoothing, skinStrength, faceMaskLevel, blinkStrength,
+    eyelidOpenOffset, lipOpenOffset (ranges/labels/steps in the catalog).
+  - 11 curated bs multipliers (BS_CONTROLS, PascalCase NIM names):
+    JawOpen, MouthClose, MouthFunnel, MouthPucker, MouthSmile L/R (separate
+    for asymmetry), BrowInnerUp, BrowDown L/R, EyeWide L/R.
+  - Flow: GET /styles now carries styles[].params (panel init) + controls
+    catalog -> UI sliders (src/ui/ActorPanel.tsx, right side below the HUD,
+    "Tune" topbar toggle, localStorage character.panel keyed to the actor)
+    -> speak message face_params/bs_multipliers (sent only when dirty;
+    absent CLEARS the overlay) -> orchestrator validate_controls (clamp to
+    catalog ranges, drop unknown keys with warnings - keys are
+    case-sensitive PascalCase) -> A2FNimSource.set_controls() overlay
+    merged over the preset in every stream header; blendshape multipliers
+    go as BlendShapeParameters.bs_weight_multipliers (offsets NOT exposed
+    yet - the resting-pose quirk layer is a future addition).
+  - Dumps self-label tuned runs "audio2face-3d-nim[mark+tuned]".
+  - VERIFIED same sentence, mark vs mark+tuned (lowerFaceStrength 2.0,
+    smoothing 0.001, JawOpen x1.5): jawOpen peak 0.67 -> 0.99 (+48%),
+    motion 1.47 -> 2.30/s, mouth energy 6.37 -> 8.24/s, corr(env)
+    +0.44 -> +0.42 (sync essentially preserved at extreme settings).
+    Bogus/wrong-case keys dropped with warnings; plain speak clears the
+    overlay. Images rebuilt, live.
+- BILABIAL OVERLAP DIAGNOSED + LIP TOOLKIT ADDED (2026-12-24): user report
+  - on m/b/p the lower lip covered the upper lip (unnatural). Dump
+  diagnosis (per-word phoneme timestamps -> closure-instant weights, mark
+  style): the NIM's closure recipe is mouthClose 0.27-0.63 +
+  mouthRollUpper up to 0.60 with ~ZERO mouthUpperUp counterweight; on RPM
+  rigs the rolled upper lip retracts visually -> lower lip overshoots.
+  (mouthShrugLower also spikes 0.95 elsewhere - a secondary suspect.)
+  Fix = blendshape multiplier layer; BS_CONTROLS expanded 11 -> 19 with
+  the complete lip-closure balance set grouped under "lips": JawOpen,
+  MouthClose, Roll L/U, Shrug L/U, LowerDown L/R, UpperUp L/R, Funnel,
+  Pucker (+ smile/brows/eyes groups; ActorPanel renders bs subgroups).
+  VERIFIED recipe (same sentence, closure instants): RollUpper 0.4 +
+  Close 0.8 + UpperUp 1.4 + ShrugLower 0.5 -> roll 0.62->0.24, close
+  0.67->0.50, seal still complete (0.32-0.50), no overlap overshoot.
+  NOTE: this balance is per-RIG aesthetics (NVIDIA template head is
+  authored for it; arkit52.glb may not need the fix). Possible follow-up:
+  per-character default overlays instead of one global panel state.
+- CUSTOM ACTORS (save-your-tuning) SHIPPED (2026-12-24): the tuning panel
+  has "Save as actor" - POST /api/styles {name, base, face_params,
+  bs_multipliers} -> backend validates (slug from name, builtin names
+  reserved, keys/limits via validate_controls, unknown keys REJECTED)
+  and writes ./custom-styles/<slug>.json (bind-mounted, committable,
+  survives rebuilds; atomic tmp+rename write). Saved actors then:
+  - appear in the Actor dropdown (GET /styles marks them custom:true with
+    base + merged params + their bs_params);
+  - select cleanly: speak "style": <slug> -> resolve_actor() -> full
+    header (base preset's NON-slider params inherited + saved face params
+    + saved bs multipliers as the style-level bs layer);
+  - are valid as A2F_STYLE in .env (resolve_actor covers env too);
+  - load back into the sliders on selection (initPanel uses bs_params;
+    further tweaks are the usual overlay on top -> "[slug+tuned]" dumps);
+  - chain: saving while editing a custom actor uses its builtin base.
+  VERIFIED: file lands in ./custom-styles; dropdown lists it; WS speak
+  with the slug produced [matt-tuned] dumps with the saved multipliers
+  measurably applied (roll cut ~40% at closures; jawOpen peak exactly
+  x1.2); reserved name/unknown key/bad payload -> 400; overwrite works;
+  unknown style in speak -> warning listing available actors.
+  Test actor deleted - the user saves their own liked config via the UI.
 
 ## Open items (priority order)
 1. DONE this session: image pull, NIM up (init chmod fix), port resolved
@@ -111,15 +277,26 @@ runs on this box at all (coding happens via third-party API). Consequences:
 2. DONE (2026-12-23 evening): subjective judgment - NIM clears the bar; the
    one visible flaw (first-utterance audio-leads-face) was root-caused and
    fixed by Level 1 streaming (see Current state).
-3. Try the other stylization models (mark/james) the same way -
+3. Judge MATT in the browser (http://localhost:8080, HUD on; first load:
+   pick ARKit GLB + /characters/Matt/Matt.glb - localStorage remembers it).
+   Then A/B visually against arkit52.glb with the standard sentence.
+4. Try the REAL stylization models (mark/james weights, not just their
+   param presets - that audition already shipped, see Current state):
    A2F_3D_MODEL_NAME=<m> docker compose up -d in ~/a2f-samples/quick-start,
    then re-run dump_utterance --reuse + report (same standard sentence).
-4. Wheel is 1.2.0 vs image 1.3: no drift seen on ProcessAudioStream; if any
+   NOTE: this restarts the NIM - coordinate with whoever is judging.
+   Also untried: diffusion inference (configs/<m>_diffusion_*.yaml,
+   inference_type: diffusion, needs TRT regen, GPU cost unknown).
+5. Blendshape quirk layer (experiment 5): per-shape multipliers/offsets via
+   A2F_FACE_PARAMS-style config or a UI control (JawOpen/MouthSmile have
+   the strongest visual impact per the proto notes; blinkStrength/
+   blinkOffset are per-request keys not used by any preset yet).
+6. Wheel is 1.2.0 vs image 1.3: no drift seen on ProcessAudioStream; if any
    other call errors on schema, recompile vendored protos with upstream
    proto/generate_code_from_protos.py inside the backend container.
-5. Fallback-path plan (only if NIM loses): phoneme table retune
+7. Fallback-path plan (only if NIM loses): phoneme table retune
    (amplitudes/timing) - the phoneme source stays alive as the control group.
-6. Level 2 true streaming (chunked TTS audio interleaved with paced NIM
+8. Level 2 true streaming (chunked TTS audio interleaved with paced NIM
    feeding) + mid-sentence cancel + agent loop in orchestrator.py - design
    recorded in the Roadmap section below.
 
@@ -185,5 +362,6 @@ already handles sparse frame arrival).
 3. Judge quality in the browser (http://localhost:8080, HUD on) with the
    standard sentence; dumps land in ./dumps automatically - use
    scripts/face_report.py on any pair for numbers.
-4. Decide: NIM clears the bar (-> try mark/james stylizations) or not
-   (-> phoneme retune plan).
+4. Immediate queue: (a) judge Matt (user's RPM avatar) vs arkit52.glb
+   visually, (b) then mark/james NIM stylizations (restarts the NIM), (c)
+   then Level 2 streaming (design in Roadmap below).

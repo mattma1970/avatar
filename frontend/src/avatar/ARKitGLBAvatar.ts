@@ -14,9 +14,12 @@ import { alignWeights, type AvatarRenderer, type AvatarState, type FaceFrame } f
 export class ARKitGLBAvatar implements AvatarRenderer {
   readonly object3D = new THREE.Group();
 
-  private morphMesh: THREE.Mesh | THREE.SkinnedMesh | null = null;
+  /** Every mesh that carries ARKit morphs, each with its own shape->index map.
+   * Single-mesh assets (arkit52.glb) yield one entry; Ready Player Me-style
+   * assets spread the shapes across head/teeth/eye/beard meshes, and each
+   * mesh only deforms for its own shapes — so ALL of them must be driven. */
+  private targets: Array<{ mesh: THREE.Mesh | THREE.SkinnedMesh; map: Map<string, number> }> = [];
   private pivot: THREE.Group | null = null; // sits at the head centre; idle rotation happens here
-  private shapeToIndex = new Map<string, number>(); // ARKit shape -> morphTargetInfluences idx
   private current: number[];
   private target: number[];
   private state: AvatarState = "idle";
@@ -31,60 +34,79 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     const loader = new GLTFLoader();
     const gltf = await loader.loadAsync(this.url);
 
-    // Find the mesh that carries ARKit morph targets.
+    // Collect EVERY mesh that carries morph targets. Assets like Ready
+    // Player Me put the ARKit shapes on several meshes (head, teeth, eyes,
+    // beard) and each mesh only deforms for its own shapes — driving just
+    // the first one would leave the mouth frozen.
+    const morphMeshes: Array<THREE.Mesh | THREE.SkinnedMesh> = [];
     gltf.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh && mesh.morphTargetDictionary && Object.keys(mesh.morphTargetDictionary).length > 0) {
-        if (!this.morphMesh) this.morphMesh = mesh as THREE.Mesh | THREE.SkinnedMesh;
+        morphMeshes.push(mesh as THREE.Mesh | THREE.SkinnedMesh);
       }
     });
 
-    if (!this.morphMesh) {
+    if (morphMeshes.length === 0) {
       console.warn("[ARKitGLBAvatar] No morph targets found in", this.url,
         "— is this an ARKit-rigged GLB?");
       return;
     }
 
-    // Map canonical ARKit names onto the model's morph indices.
+    // Map canonical ARKit names onto each mesh's morph indices.
     // Models name morphs inconsistently, so match case-insensitively and
     // tolerate common prefixes/suffixes (e.g. "ARKit/jawOpen", "jawOpen ").
-    const dict = (this.morphMesh as THREE.Mesh).morphTargetDictionary ?? {};
     const norm = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
-    const byNorm = new Map<string, number>();
-    for (const [name, idx] of Object.entries(dict)) byNorm.set(norm(name), idx);
-
-    // Exact normalized match first; if absent, accept a unique morph whose
-    // normalized name ENDS WITH the shape name (tolerates prefixes like
-    // "blendShape1.", "ARKit/", "Shape_" etc. that normalization keeps).
-    const suffixes = [...byNorm.keys()];
-    const findBySuffix = (n: string): number | undefined => {
-      const hits = suffixes.filter((k) => k.endsWith(n) && k !== n);
-      // Prefer the shortest candidate; only accept if unambiguous at that length.
-      hits.sort((a, b) => a.length - b.length);
-      if (hits.length === 0) return undefined;
-      if (hits.length > 1 && hits[0].length !== hits[1].length) return undefined;
-      return byNorm.get(hits[0]);
+    const buildMap = (dict: { [name: string]: number }): Map<string, number> => {
+      const byNorm = new Map<string, number>();
+      for (const [name, idx] of Object.entries(dict)) byNorm.set(norm(name), idx);
+      // Exact normalized match first; if absent, accept a unique morph whose
+      // normalized name ENDS WITH the shape name (tolerates prefixes like
+      // "blendShape1.", "ARKit/", "Shape_" etc. that normalization keeps).
+      const suffixes = [...byNorm.keys()];
+      const findBySuffix = (n: string): number | undefined => {
+        const hits = suffixes.filter((k) => k.endsWith(n) && k !== n);
+        // Prefer the shortest candidate; only accept if unambiguous at that length.
+        hits.sort((a, b) => a.length - b.length);
+        if (hits.length === 0) return undefined;
+        if (hits.length > 1 && hits[0].length !== hits[1].length) return undefined;
+        return byNorm.get(hits[0]);
+      };
+      const map = new Map<string, number>();
+      ARKIT_SHAPES.forEach((shape) => {
+        const n = norm(shape);
+        const idx = byNorm.get(n) ?? findBySuffix(n);
+        if (idx !== undefined) map.set(shape, idx);
+      });
+      return map;
     };
 
-    let matched = 0;
-    ARKIT_SHAPES.forEach((shape) => {
-      const n = norm(shape);
-      const idx = byNorm.get(n) ?? findBySuffix(n);
-      if (idx !== undefined) {
-        this.shapeToIndex.set(shape, idx);
-        matched++;
-      }
-    });
-    console.info(`[ARKitGLBAvatar] matched ${matched}/${ARKIT_SHAPES.length} ARKit shapes`);
+    const union = new Set<string>();
+    for (const mesh of morphMeshes) {
+      const map = buildMap(mesh.morphTargetDictionary ?? {});
+      if (map.size === 0) continue; // has morphs, but none of them are ARKit
+      this.targets.push({ mesh, map });
+      for (const shape of map.keys()) union.add(shape);
+    }
+    const perMesh = this.targets.map((t) => `${t.mesh.name || "(unnamed)"} ${t.map.size}`).join(", ");
+    console.info(`[ARKitGLBAvatar] matched ${union.size}/${ARKIT_SHAPES.length} ARKit shapes ` +
+      `across ${this.targets.length} mesh(es): ${perMesh}`);
 
     // Auto-frame: scale the asset to fill the camera's frame and place the
     // estimated eye line at the camera's focus point (scene.ts lookAt is
-    // (0, 1.47, 0)). Head-only assets put the eyes ~60% up their bounding
-    // box. Idle rotation pivots around the head (this.pivot), never the world
-    // origin — otherwise the sway would orbit an off-centre model out of view.
+    // (0, 1.47, 0)). The framed volume is the ANIMATED REGION — the union of
+    // the morph meshes. For head-only assets that's the whole asset (previous
+    // behaviour, unchanged); for full-body characters (Ready Player Me) it is
+    // the head, so the head fills the frame with the body hanging below
+    // instead of the whole body shrinking to head-size. Eyes sit ~60% up
+    // that box. Idle rotation pivots around the head (this.pivot), never the
+    // world origin — otherwise the sway would orbit an off-centre model out
+    // of view.
     const TARGET_HEIGHT = 0.72; // head+hair sized to sit clear of the chat overlay
     const EYE_FRACTION = 0.6;
-    const box = new THREE.Box3().setFromObject(gltf.scene);
+    gltf.scene.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    for (const t of this.targets) box.expandByObject(t.mesh);
+    if (box.isEmpty()) box.setFromObject(gltf.scene); // defensive fallback
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     const s = TARGET_HEIGHT / Math.max(size.y, 1e-6);
@@ -116,7 +138,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   }
 
   update(dt: number, elapsed: number): void {
-    if (!this.morphMesh) return;
+    if (this.targets.length === 0) return;
 
     // Exponential smoothing toward target (frame-rate independent).
     const k = 1 - Math.exp(-dt * 12);
@@ -126,12 +148,11 @@ export class ARKitGLBAvatar implements AvatarRenderer {
 
     // Procedural blink overrides/adds to eyelid weights.
     const blinkW = this.blink.update(dt);
-    const blinkL = shapeIndex("eyeBlinkLeft");
-    const blinkR = shapeIndex("eyeBlinkRight");
 
-    const influences = (this.morphMesh as THREE.Mesh).morphTargetInfluences;
-    if (influences) {
-      for (const [shape, idx] of this.shapeToIndex) {
+    for (const { mesh, map } of this.targets) {
+      const influences = (mesh as THREE.Mesh).morphTargetInfluences;
+      if (!influences) continue;
+      for (const [shape, idx] of map) {
         let w = this.current[shapeIndex(shape)];
         if (shape === "eyeBlinkLeft" || shape === "eyeBlinkRight") {
           w = Math.max(w, blinkW * 0.95);
@@ -139,7 +160,6 @@ export class ARKitGLBAvatar implements AvatarRenderer {
         influences[idx] = w;
       }
     }
-    void blinkL; void blinkR; // (kept for clarity; handled inline above)
 
     // Idle head motion — amplitude varies by state. A perfectly still realistic
     // head reads as unsettling, so this is mandatory, not decoration.

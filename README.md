@@ -73,6 +73,10 @@ Notes:
 | Var | Default | Meaning |
 |---|---|---|
 | `TTS_ENGINE` | `auto` | `auto` / `stub` / `kokoro` |
+| `TTS_VOICE` | `af_heart` | default Kokoro voice pack (UI can override per request) |
+| `A2F_STYLE` | *(empty)* | A2F motion-style preset sent per request: `claire` / `mark` / `james`, or a saved custom actor id (see below); empty = NIM serving-YAML defaults. The UI actor selector overrides per session |
+| `A2F_FACE_PARAMS` | *(empty)* | comma-separated `key=value` face-param overrides merged onto the preset (e.g. `lowerFaceStrength=1.6`) |
+| `A2F_CUSTOM_STYLES_DIR` | *(empty)* | dir for custom actors saved from the tuning panel (`POST /api/styles`); compose mounts `./custom-styles` → `/custom-styles` |
 | `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
 | `A2F_BRIDGE_PATH` | *(empty)* | path to compiled A2F bridge binary |
 | `SAMPLE_RATE` | `24000` | TTS output sample rate |
@@ -85,7 +89,7 @@ WebSocket `/ws`, JSON text frames:
 
 | Dir | Type | Payload |
 |---|---|---|
-| C→S | `speak` | `{text, utt_id?}` |
+| C→S | `speak` | `{text, utt_id?, voice?, style?, face_params?, bs_multipliers?}` — voice = Kokoro pack id (`GET /voices`), style = A2F motion preset (`GET /styles`); `face_params`/`bs_multipliers` = tuning-panel slider overlay (clamped to the `GET /styles` control catalog, applied from the next sentence; absent = preset only). Unknown ids/keys are dropped with a server-side warning |
 | C→S | `cancel` | barge-in |
 | S→C | `begin` | `{utt_id, sample_rate, shapes: ARKit52}` |
 | S→C | `sentence` | `{utt_id, index, duration_ms, audio_b64}` (WAV, 16-bit PCM mono) |
@@ -120,6 +124,14 @@ The Docker image ships Kokoro and uses it by default (`TTS_ENGINE=auto`).
 The first utterance downloads the Kokoro-82M weights (~330 MB) into the
 `models` volume. The image uses **CPU-only PyTorch** (the server GPU is
 reserved for other workloads); 82M runs comfortably on CPU.
+
+**Voices:** `GET /voices` lists the 28 English voice packs (US/UK × male/
+female) for the UI dropdown; the selected voice rides along on each `speak`
+message. Only `af_heart` is pre-downloaded with the model — each additional
+voice pulls a few MB from the HF repo on first use and is cached in the
+`models` volume thereafter. Kokoro-82M has **no Australian voices** (English
+accents are US and UK only); closest male read: `bm_george` / `bm_daniel` /
+`bm_fable` / `bm_lewis`. Catalog: `backend/app/tts/voices.py`.
 
 Local (non-Docker) install:
 ```bash

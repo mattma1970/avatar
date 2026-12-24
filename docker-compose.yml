@@ -12,6 +12,13 @@ services:
       # Option A: containerized NIM (takes precedence over the bridge path):
       A2F_NIM_URL: ${A2F_NIM_URL:-}
       A2F_NIM_PROTO: ${A2F_NIM_PROTO:-proto/a2f3d.proto}
+      # Per-request expressiveness preset + overrides (a2f_styles.py).
+      # Empty = NIM serving-YAML defaults (claire).
+      A2F_STYLE: ${A2F_STYLE:-}
+      A2F_FACE_PARAMS: ${A2F_FACE_PARAMS:-}
+      # Custom actors saved from the tuning panel (POST /styles) live in
+      # ./custom-styles on the host; empty disables saving.
+      A2F_CUSTOM_STYLES_DIR: ${A2F_CUSTOM_STYLES_DIR:-/custom-styles}
       SAMPLE_RATE: "24000"
       FACE_FPS: "30"
       FALLBACK_ON_ERROR: "1"
@@ -31,6 +38,8 @@ services:
       - models:/models
       # Face quality dumps (FACE_DUMP_DIR=/dumps) -> host ./dumps
       - ./dumps:/dumps
+      # Custom actor JSON files (see A2F_CUSTOM_STYLES_DIR) -> host dir.
+      - ./custom-styles:/custom-styles
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s

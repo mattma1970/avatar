@@ -6,10 +6,15 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // Dev: forward /ws to the backend. In production nginx does this instead.
+      // Dev: forward /ws and /api to the backend. In production nginx does
+      // this instead (frontend/nginx.conf).
       "/ws": {
         target: "http://localhost:8000",
         ws: true,
+      },
+      "/api": {
+        target: "http://localhost:8000",
+        rewrite: (path) => path.replace(/^\/api/, ""),
       },
     },
   },

@@ -39,11 +39,15 @@ class KokoroTTS:
         # download survives rebuilds. device=None -> CUDA if present, else CPU.
         self._pipeline = KPipeline(lang_code="a")  # 'a' = American English
 
-    def synthesize(self, sentence: str) -> SentenceAudio:
+    def synthesize(self, sentence: str, voice: str | None = None) -> SentenceAudio:
+        # Per-request voice override: KPipeline takes the voice per call and
+        # caches loaded packs (unknown ids raise on load, so the orchestrator
+        # validates against the catalog before we get here).
+        v = voice or self.voice
         chunks: list[np.ndarray] = []
         words: list[WordSpan] = []
         offset_ms = 0.0  # misaki timestamps are relative to each streamed chunk
-        for res in self._pipeline(sentence, voice=self.voice, speed=self.speed):
+        for res in self._pipeline(sentence, voice=v, speed=self.speed):
             _graphemes, _phonemes, audio = res
             chunk = np.asarray(audio, dtype=np.float32)
             chunks.append(chunk)

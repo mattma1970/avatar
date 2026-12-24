@@ -21,7 +21,9 @@ class StubTTS:
     def __init__(self, sample_rate: int = 24000):
         self.sample_rate = sample_rate
 
-    def synthesize(self, sentence: str) -> SentenceAudio:
+    def synthesize(self, sentence: str, voice: str | None = None) -> SentenceAudio:
+        # Single tone generator: the voice override is ignored (kept for
+        # Protocol compatibility).
         n_chars = max(len(sentence.strip()), 1)
         dur_s = min(max(0.45 + 0.055 * n_chars, 0.6), 12.0)
         n = int(dur_s * self.sample_rate)

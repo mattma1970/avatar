@@ -53,7 +53,8 @@ def get_tts() -> TTSEngine:
         try:
             from .kokoro_tts import KokoroTTS
 
-            _tts_cache = KokoroTTS(sample_rate=settings.sample_rate)
+            _tts_cache = KokoroTTS(sample_rate=settings.sample_rate,
+                                   voice=settings.tts_voice)
             log.info("TTS engine: kokoro")
             return _tts_cache
         except Exception as exc:  # ImportError, model download failure, ...

@@ -41,6 +41,11 @@ class SentenceAudio:
 class TTSEngine(Protocol):
     name: str
 
-    def synthesize(self, sentence: str) -> SentenceAudio:
-        """Synthesize one sentence to WAV. Raises on failure."""
+    def synthesize(self, sentence: str, voice: str | None = None) -> SentenceAudio:
+        """Synthesize one sentence to WAV. Raises on failure.
+
+        `voice` is an optional per-request override of the engine's default
+        (engine-specific id, e.g. a Kokoro voice pack name); engines with a
+        single voice (the stub) ignore it.
+        """
         ...
