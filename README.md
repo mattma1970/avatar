@@ -59,6 +59,20 @@ docker compose up --build
 # frontend: http://localhost:8080   backend: http://localhost:8000/health
 ```
 
+**Fresh-install notes (one command pulls/starts everything except the NIM):**
+- `docker compose up` automatically PULLS the `llm` image
+  (`ghcr.io/ggml-org/llama.cpp:server-cuda`) — there is no Dockerfile for
+  it because it's a prebuilt upstream image, not something we build.
+- First boot downloads models quietly: the LLM brain (~5 GB LFM2 GGUF,
+  several minutes — `docker logs -f avatar-llm-1` to watch) and Kokoro
+  (~330 MB on the first utterance). Both are cached in volumes.
+- The Audio2Face-3D NIM is NOT in this compose (it's NVIDIA's own
+  quick-start stack, ~36 GB + NGC_API_KEY + one-shot TRT engine gen).
+  Without it the app still runs: chat/voice/LLM work and the face source
+  falls back to the phoneme control group. To add it, follow
+  `scripts/SWITCHOVER.md`, then `.env` already pins the NIM settings.
+- Optional pre-fetch: `docker compose pull llm`.
+
 Notes:
 - The default spike path is **CPU-only** (Kokoro runs on CPU-only PyTorch);
   the commented `deploy` block in `docker-compose.yml` enables GPU passthrough
