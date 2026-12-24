@@ -35,6 +35,21 @@ class Settings:
     # compose (./custom-styles -> /custom-styles) so actors survive
     # rebuilds and live in the repo.
     a2f_custom_styles_dir: str = os.getenv("A2F_CUSTOM_STYLES_DIR", "")
+    # Agent loop (chat): OpenAI-compatible streaming endpoint. The compose
+    # stack points this at the local llama.cpp service (GPU, alongside the
+    # NIM). Empty = chat disabled (clear error to the client).
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "").rstrip("/")
+    llm_api_key: str = os.getenv("LLM_API_KEY", "sk-local")
+    llm_model: str = os.getenv("LLM_MODEL", "local")
+    llm_system_prompt: str = os.getenv("LLM_SYSTEM_PROMPT", (
+        "You are the mind of a real-time talking avatar. Your replies are "
+        "SPOKEN ALOUD, so keep them short and conversational: one to three "
+        "sentences, plain text only - no markdown, no lists, no emojis. "
+        "Be warm, direct and a little playful."))
+    llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "256"))
+    llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.7"))
+    # Conversation history kept per session (bounding keeps prompts small).
+    llm_history_messages: int = int(os.getenv("LLM_HISTORY_MESSAGES", "16"))
     sample_rate: int = int(os.getenv("SAMPLE_RATE", "24000"))
     face_fps: int = int(os.getenv("FACE_FPS", "30"))
     # If the configured face source fails, fall back to the rule-based source

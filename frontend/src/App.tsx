@@ -25,6 +25,25 @@ interface SavedPanel { actor: string; face: Record<string, number>; bs: Record<s
 /** fetchStyles result: styles guaranteed present. */
 type LoadedStyles = { default: string; styles: ActorStyle[]; controls?: PanelCatalog };
 
+// ---- Web Speech API (push-to-talk) ----------------------------------------
+// Minimal structural type: we only set well-known fields. Chrome/Edge only;
+// the mic button is hidden when the API is absent.
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start(): void;
+  stop(): void;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((e: unknown) => void) | null;
+  onend: (() => void) | null;
+}
+const SpeechRecognitionCtor: (new () => SpeechRecognitionLike) | undefined =
+  (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike })
+    .SpeechRecognition
+  ?? (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike })
+    .webkitSpeechRecognition;
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sceneRef = useRef<SceneHandle | null>(null);
@@ -62,6 +81,17 @@ export default function App() {
   const [showHud, setShowHud] = useState(true);
   const hudRef = useRef<FaceHud | null>(null);
   const hudMountRef = useRef<HTMLDivElement | null>(null);
+  // Agent loop: composer mode (chat = LLM reply, say = verbatim), the
+  // running transcript, and push-to-talk state.
+  const [mode, setMode] = useState<"chat" | "say">(
+    () => (recall("composer.mode") === "say" ? "say" : "chat"));
+  const [transcript, setTranscript] = useState<
+    Array<{ role: "user" | "assistant"; utt?: string; text: string }>
+  >([]);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
+  const [listening, setListening] = useState(false);
+  const [interim, setInterim] = useState("");
+  const recogRef = useRef<SpeechRecognitionLike | null>(null);
 
   // ---- scene + render loop (mount once) ----
   useEffect(() => {
@@ -292,6 +322,16 @@ export default function App() {
         faceBuffer.current.push({ tMs, weights: w });
       },
       onState: (s) => { if (s === "thinking") setStatus("thinking"); },
+      onAgentText: (utt, text) => {
+        // Group consecutive sentences of one reply into one bubble.
+        setTranscript((t) => {
+          const last = t[t.length - 1];
+          if (last && last.role === "assistant" && last.utt === utt) {
+            return [...t.slice(0, -1), { ...last, text: last.text + " " + text }];
+          }
+          return [...t, { role: "assistant", utt, text }];
+        });
+      },
       onEnd: (utt) => { /* player.onEnded drives idle; safety net: */
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
         if ((playerRef.current?.getUtteranceTimeMs() ?? -1) < 0) setStatus("idle");
@@ -318,14 +358,69 @@ export default function App() {
     setTtfaMs(null);
     setError(null);
     setStatus("thinking");
-    socketRef.current.sendSpeak(trimmed, {
+    const opts = {
       voice: voice || undefined,
       style: actor || undefined,
       faceParams: panelDirty ? faceValues : undefined,
       bsMultipliers: panelDirty ? bsValues : undefined,
-    });
+    };
+    if (mode === "chat") {
+      socketRef.current.sendChat(trimmed, opts);
+      setTranscript((t) => [...t, { role: "user", text: trimmed }]);
+    } else {
+      socketRef.current.sendSpeak(trimmed, opts);
+    }
     setText("");
   };
+
+  /** Push-to-talk: hold the mic; release (or a pause) ends the utterance.
+   * Starting the mic interrupts the avatar (barge-in). Speech-to-text runs
+   * in the browser (Web Speech API; Chrome/Edge; vendor cloud). */
+  const startListening = () => {
+    if (!SpeechRecognitionCtor || !socketRef.current) return;
+    cancel(); // barge-in: silence the avatar before opening the mic
+    const r = new SpeechRecognitionCtor();
+    r.lang = "en-US";
+    r.continuous = false;
+    r.interimResults = true;
+    r.onresult = (e) => {
+      let finalTxt = "";
+      let interimTxt = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) finalTxt += res[0].transcript;
+        else interimTxt += res[0].transcript;
+      }
+      setInterim(interimTxt);
+      if (finalTxt.trim()) {
+        setInterim("");
+        const said = finalTxt.trim();
+        setTranscript((t) => [...t, { role: "user", text: said }]);
+        setStatus("thinking");
+        sendTimeRef.current = performance.now();
+        socketRef.current?.sendChat(said, {
+          voice: voice || undefined,
+          style: actor || undefined,
+          faceParams: panelDirty ? faceValues : undefined,
+          bsMultipliers: panelDirty ? bsValues : undefined,
+        });
+      }
+    };
+    r.onerror = () => setListening(false);
+    r.onend = () => { setListening(false); setInterim(""); };
+    recogRef.current = r;
+    try { r.start(); setListening(true); } catch { setListening(false); }
+  };
+  const stopListening = () => {
+    recogRef.current?.stop();
+    setListening(false);
+  };
+
+  // Keep the transcript scrolled to the newest entry.
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [transcript, interim]);
 
   const cancel = () => {
     socketRef.current?.sendCancel();
@@ -363,6 +458,22 @@ export default function App() {
       </div>
 
       {showHud && <div ref={hudMountRef} className="face-hud-mount" />}
+
+      {(transcript.length > 0 || interim) && (
+        <div className="transcript" ref={transcriptRef}>
+          {transcript.map((e, i) => (
+            <div key={i} className={`t-entry ${e.role}`}>
+              <span className="t-who">{e.role === "user" ? "You" : "Avatar"}</span>
+              {e.text}
+            </div>
+          ))}
+          {interim && (
+            <div className="t-entry user interim">
+              <span className="t-who">You</span>{interim}…
+            </div>
+          )}
+        </div>
+      )}
 
       {showPanel && panelCatalog && (
         <ActorPanel
@@ -454,13 +565,38 @@ export default function App() {
           </label>
         </div>
         <div className="composer">
+          <select
+            value={mode}
+            title="Chat = the avatar's LLM replies; Say = speak the text verbatim (testing / A-B)"
+            onChange={(e) => {
+              const v = e.target.value as "chat" | "say";
+              setMode(v);
+              remember("composer.mode", v);
+            }}
+          >
+            <option value="chat">Chat</option>
+            <option value="say">Say</option>
+          </select>
           <input
             type="text"
             value={text}
-            placeholder="Say something to the avatar…"
+            placeholder={mode === "chat"
+              ? "Talk to the avatar… (hold 🎙 to speak)"
+              : "Say this verbatim…"}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") send(); }}
           />
+          {SpeechRecognitionCtor && (
+            <button
+              className={`mic ${listening ? "on" : ""}`}
+              title={listening ? "release to send" : "hold to talk — interrupts the avatar"}
+              onMouseDown={startListening}
+              onMouseUp={stopListening}
+              onMouseLeave={stopListening}
+              onTouchStart={(e) => { e.preventDefault(); startListening(); }}
+              onTouchEnd={stopListening}
+            >🎙</button>
+          )}
           <button onClick={send} disabled={!connected}>Send</button>
           <button className="secondary" onClick={cancel}>Cancel</button>
         </div>

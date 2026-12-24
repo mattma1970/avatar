@@ -1,0 +1,13 @@
+"""Agent loop: LLM brain for the avatar (chat message -> streamed speech).
+
+The LLM itself is served separately (compose service `llm`: llama.cpp on the
+GPU, OpenAI-compatible streaming API — see docker-compose.yml). This module
+is only the client: it streams chat-completion deltas and re-chunks them
+into SPEAKABLE sentences, so the orchestrator can feed each one into the
+existing TTS + NIM + face pipeline as soon as it is complete — the avatar
+starts talking while the LLM is still generating.
+"""
+
+from .llm_client import LLMClient, LLMUnavailable, sentences_from_deltas
+
+__all__ = ["LLMClient", "LLMUnavailable", "sentences_from_deltas"]

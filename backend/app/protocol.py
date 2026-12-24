@@ -11,6 +11,12 @@ Design rules (keep the seams cheap):
 
 Client -> Server:
   {"type": "speak",  "text": "...", "utt_id": "..."}   request an utterance
+                                                       optional: voice, style,
+                                                       face_params, bs_multipliers
+  {"type": "chat",   "text": "...", ...same optional fields}
+                                                       LLM reply, streamed back
+                                                       sentence-by-sentence as
+                                                       speak-able utterances
   {"type": "cancel"}                                   barge-in: stop everything
   {"type": "ping"}
 
@@ -19,6 +25,8 @@ Server -> Client:
   {"type": "sentence", "utt_id": "...", "index": 0, "duration_ms": 1234.5, "audio_b64": "..."}
   {"type": "face",     "utt_id": "...", "frames": [[t_ms, w0..w51], ...]}   (batched)
   {"type": "state",    "state": "thinking"|"speaking"|"idle"}
+  {"type": "agent_text", "utt_id": "...", "text": "..."}  one completed LLM
+                                                       sentence (transcript UI)
   {"type": "end",      "utt_id": "..."}
   {"type": "error",    "message": "..."}
 """
@@ -81,6 +89,11 @@ def face_batch_msg(utt_id: str, frames: list[tuple[float, list[float]]]) -> dict
 
 def state_msg(state: str) -> dict[str, Any]:
     return {"type": "state", "state": state}
+
+
+def agent_text_msg(utt_id: str, text: str) -> dict[str, Any]:
+    """One completed LLM sentence (chat mode) — for the transcript UI."""
+    return {"type": "agent_text", "utt_id": utt_id, "text": text}
 
 
 def end_msg(utt_id: str) -> dict[str, Any]:

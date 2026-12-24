@@ -77,6 +77,10 @@ Notes:
 | `A2F_STYLE` | *(empty)* | A2F motion-style preset sent per request: `claire` / `mark` / `james`, or a saved custom actor id (see below); empty = NIM serving-YAML defaults. The UI actor selector overrides per session |
 | `A2F_FACE_PARAMS` | *(empty)* | comma-separated `key=value` face-param overrides merged onto the preset (e.g. `lowerFaceStrength=1.6`) |
 | `A2F_CUSTOM_STYLES_DIR` | *(empty)* | dir for custom actors saved from the tuning panel (`POST /api/styles`); compose mounts `./custom-styles` → `/custom-styles` |
+| `LLM_BASE_URL` | *(empty)* | OpenAI-compatible endpoint for the avatar's brain (compose points it at the local `llm` service: `http://llm:8000/v1`); empty disables chat |
+| `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
+| `LLM_SYSTEM_PROMPT` | *(persona)* | system prompt; the default asks for short, plain, spoken-style replies |
+| `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF (Mistral, Qwen, LFM2.5…) |
 | `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
 | `A2F_BRIDGE_PATH` | *(empty)* | path to compiled A2F bridge binary |
 | `SAMPLE_RATE` | `24000` | TTS output sample rate |
@@ -89,12 +93,16 @@ WebSocket `/ws`, JSON text frames:
 
 | Dir | Type | Payload |
 |---|---|---|
+| Dir | Type | Payload |
+|---|---|---|
 | C→S | `speak` | `{text, utt_id?, voice?, style?, face_params?, bs_multipliers?}` — voice = Kokoro pack id (`GET /voices`), style = A2F motion preset (`GET /styles`); `face_params`/`bs_multipliers` = tuning-panel slider overlay (clamped to the `GET /styles` control catalog, applied from the next sentence; absent = preset only). Unknown ids/keys are dropped with a server-side warning |
+| C→S | `chat` | same fields as `speak` — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating |
 | C→S | `cancel` | barge-in |
 | S→C | `begin` | `{utt_id, sample_rate, shapes: ARKit52}` |
 | S→C | `sentence` | `{utt_id, index, duration_ms, audio_b64}` (WAV, 16-bit PCM mono) |
 | S→C | `face` | `{utt_id, t_ms, w: [52 floats]}` index-aligned to `shapes` |
 | S→C | `state` | `{state: thinking\|speaking\|idle}` |
+| S→C | `agent_text` | `{utt_id, text}` — one completed LLM sentence (chat mode; for the transcript UI) |
 | S→C | `end` | `{utt_id}` |
 | S→C | `error` | `{message}` |
 
@@ -164,6 +172,14 @@ This spike exists to make that call empirically:
   syllable; audio is still delivered as one WAV per sentence. Level 2
   upgrade path: interleave TTS audio chunks as they are produced (design in
   HANDOFF.md "Roadmap: Level 2").
+- Agent loop (chat): browser Web Speech API for STT (Chrome/Edge only;
+  the browser vendor's cloud processes the audio; no echo cancellation —
+  use headphones or push-to-talk between avatar pauses), local llama.cpp
+  LLM on the same GPU as the NIM (LFM2-8B-A1B MoE by default — swap via
+  `LLM_HF_REPO`), sentence-streamed into the existing TTS+face pipeline so
+  the avatar starts talking from the first sentence. History is bounded
+  per session; barge-in cancels between sentences. "Say" mode speaks text
+  verbatim (testing / A-B).
 - Cancel takes effect between sentences, not mid-sentence.
-- No STT/agent loop yet — text input only. This is the face+sync spike;
-  the agent orchestrator slots into `orchestrator.py`.
+- Level 2 (streamed TTS audio, paced NIM feeding, mid-sentence cancel)
+  is the next pipeline step — design in HANDOFF.md "Roadmap: Level 2".

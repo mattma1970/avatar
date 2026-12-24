@@ -269,6 +269,49 @@ runs on this box at all (coding happens via third-party API). Consequences:
   x1.2); reserved name/unknown key/bad payload -> 400; overwrite works;
   unknown style in speak -> warning listing available actors.
   Test actor deleted - the user saves their own liked config via the UI.
+- AGENT LOOP SHIPPED (2026-12-24 late): STT -> LLM -> avatar, end to end.
+  - GPU POLICY REVISED (user decision): the 24GB GPU is no longer
+    NIM-exclusive — an ~8B LLM brain runs alongside it (NIM ~5.5GB +
+    LFM2-8B-A1B Q4_K_M ~5GB + KV -> ~12GB of 24GB, comfortable).
+  - llm compose service: ghcr.io/ggml-org/llama.cpp:server-cuda,
+    ENTRYPOINT is already llama-server (command = ARGS ONLY - first
+    attempt passed the binary name and errored "invalid argument"),
+    -hf ${LLM_HF_REPO:-LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M} -ngl 999
+    -c 8192 --jinja; first up downloads ~5GB into the llm_models volume
+    (several quiet minutes - watch `docker exec avatar-llm-1 du -sh
+    /root/.cache`); OpenAI-compatible API, host debug port
+    127.0.0.1:8001. LFM2-8B-A1B chosen: MoE 8B/1.5B-active -> fast token
+    streaming -> low TTFA; official GGUF. Swap models via LLM_HF_REPO
+    (Qwen3.6-35B-A3B etc. need ~20GB VRAM - does NOT fit alongside NIM).
+  - backend/app/agent/llm_client.py: httpx SSE streaming chat-completions
+    client (OpenAI-compatible - works against llama.cpp or any provider;
+    LLM_BASE_URL/LLM_API_KEY/LLM_MODEL env) + sentences_from_deltas()
+    chunker (terminal punctuation + whitespace -> sentence; 140-char
+    word-boundary flush for unpunctuated runs; tail flush at stream end;
+    unit-tested against token-boundary splits).
+  - orchestrator: "chat" message (same voice/style/tuning overrides as
+    speak via shared _apply_overrides); _speak refactored to
+    _run_utterance(utt_id, async sentence source, ...) - speak feeds a
+    list, chat feeds the LLM stream; each completed sentence goes to the
+    transcript (agent_text msg) AND the existing TTS+NIM+relay path, so
+    the avatar speaks from sentence 1 while the LLM still generates.
+    History per session (system persona + bounded turns; failed/empty
+    turns are not kept). LLM failure -> clean error mid-utterance.
+    GOTCHA: `async for i, x in enumerate(agen)` does NOT work - explicit
+    counter (the enumerate error surfaced as 'async_generator' object is
+    not iterable).
+  - frontend: Chat/Say mode select (localStorage composer.mode; Say =
+    verbatim speak for testing/A-B), transcript panel (left, above the
+    bottom bar; user bubbles + assistant replies grouped per utterance;
+    interim STT text shown italic), push-to-talk mic (Web Speech API,
+    Chrome/Edge only; holding it CANCELS the avatar first = barge-in;
+    release sends the final transcript as chat; NO echo cancellation -
+    headphones or talk-between-pauses).
+  - VERIFIED: speak regression unchanged; chat with LLM down -> clean
+    error + end; full e2e pending LLM download completion.
+  - STILL MISSING vs a real agent: streaming STT (Web Speech is one-shot
+    final transcripts, no partial audio to the server), AEC, tools/RAG,
+    streaming TTS (Level 2).
 
 ## Open items (priority order)
 0. DISCOVERY (2026-12-24 evening, pre-diffusion work): the NIM has been
@@ -298,6 +341,17 @@ runs on this box at all (coding happens via third-party API). Consequences:
 3. Judge MATT in the browser (http://localhost:8080, HUD on; first load:
    pick ARKit GLB + /characters/Matt/Matt.glb - localStorage remembers it).
    Then A/B visually against arkit52.glb with the standard sentence.
+3b. WHOLE-BODY ANIMATIONS (user-requested, next frontend feature): drive
+   the RPM *Animations.glb clips via THREE.AnimationMixer - state-driven
+   (idle/listening/thinking/speaking -> clip crossfades, occasional
+   one-shot gestures). Files already scanned: Matt has Still/Distracted/
+   Texting/Swipe/ArmStretch/NeckStretch (+mixamo Layer0); AfroMale has
+   Still/HeadNod/DwarfIdle/Sitting/SitToStand/StandToSit/NailIdle/
+   StillMirror (249-channel full-body clips, same Armature as the
+   character GLBs - bind by bone name). Key detail: clips animate the
+   head bone too -> dial down ARKitGLBAvatar's procedural pivot sway when
+   a body animation is active (morphs/blinks unaffected - blendshapes
+   live on meshes, not bones). Per-character clip-name mappings needed.
 4. Try the REAL stylization models (mark/james weights, not just their
    param presets - that audition already shipped, see Current state):
    on image 1.3 this needs a 1.3-FLAT-SCHEMA config (see open item 0):

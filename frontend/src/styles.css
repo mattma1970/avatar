@@ -320,3 +320,76 @@ body {
   white-space: nowrap;
 }
 .ap-save button:disabled { background: #374151; cursor: not-allowed; }
+
+/* ---- agent transcript (left side, above the bottom bar) ---- */
+
+.transcript {
+  position: absolute;
+  left: 16px;
+  bottom: 132px;              /* sits above the bottom bar */
+  width: 360px;
+  max-height: 34vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 10;
+  padding: 4px;
+  /* mask the oldest entries as they scroll away */
+  scrollbar-width: thin;
+}
+
+.t-entry {
+  max-width: 88%;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: #0b0d10d9;
+  border: 1px solid #374151;
+}
+
+.t-entry .t-who {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #6b7280;
+  margin-bottom: 1px;
+}
+
+.t-entry.user { align-self: flex-end; border-color: #2563eb66; }
+.t-entry.assistant { align-self: flex-start; border-color: #374151; }
+.t-entry.interim { opacity: 0.65; font-style: italic; }
+
+/* ---- composer additions: mode select + push-to-talk mic ---- */
+
+.composer select {
+  background: #1f2430;
+  color: #e5e7eb;
+  border: 1px solid #374151;
+  border-radius: 8px;
+  padding: 10px 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.composer .mic {
+  font-size: 16px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+  background: #1f2430;
+  border: 1px solid #374151;
+}
+.composer .mic.on {
+  background: #7f1d1d;
+  border-color: #ef4444;
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 #ef444488; }
+  50% { box-shadow: 0 0 0 8px #ef444400; }
+}

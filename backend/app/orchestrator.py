@@ -19,12 +19,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from typing import AsyncIterator
 
 from fastapi import WebSocket
 from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from . import protocol as P
+from .agent import LLMClient, LLMUnavailable, sentences_from_deltas
 from .arkit import ARKIT_SHAPES
 from .config import settings
 from .facedump import UtteranceDump
@@ -42,6 +44,9 @@ class WsSession:
         self.tts = get_tts()
         self.face = get_face_source()
         self._cancel = asyncio.Event()
+        self.llm = LLMClient(settings.llm_base_url, settings.llm_api_key,
+                             settings.llm_model) if settings.llm_base_url else None
+        self._history: list[dict] = []  # chat turns: {"role", "content"}
 
     async def run(self) -> None:
         await self.ws.accept()
@@ -65,57 +70,22 @@ class WsSession:
             await self.ws.send_json(P.error_msg("invalid JSON"))
             return
 
-        if kind == "speak":
+        if kind in ("speak", "chat"):
             try:
                 text = str(msg.get("text", "")).strip()
                 if not text:
                     raise ValueError("empty text")
             except ValueError:
-                await self.ws.send_json(P.error_msg("speak requires non-empty 'text'"))
+                await self.ws.send_json(P.error_msg(
+                    f"{kind} requires non-empty 'text'"))
                 return
             utt_id = msg.get("utt_id") or uuid.uuid4().hex[:12]
-            # Optional per-request voice override (UI dropdown). Validated
-            # against the catalog so arbitrary strings never reach Kokoro's
-            # voice loader (which would raise mid-utterance).
-            voice = msg.get("voice")
-            if voice is not None:
-                voice = str(voice)
-                if voice not in VOICE_IDS:
-                    if voice:
-                        log.warning("ignoring unknown voice %r (not in catalog)", voice)
-                    voice = None
-            # Optional actor/style override (UI dropdown) — only sources that
-            # implement set_style() (the NIM) honour it; others ignore it.
-            style = msg.get("style")
-            set_style = getattr(self.face, "set_style", None)
-            if style is not None and set_style is not None:
-                try:
-                    set_style(str(style))
-                except ValueError as exc:
-                    log.warning("ignoring bad style %r (%s)", style, exc)
-            # Optional tuning-panel overlay (UI sliders): face params +
-            # blendshape multipliers layered on the preset. Validated and
-            # clamped against the control catalog; absent fields CLEAR the
-            # overlay (back to preset-only) so the client can send its full
-            # state on every speak. Only set_controls() sources honour it.
-            set_controls = getattr(self.face, "set_controls", None)
-            if set_controls is not None:
-                fp, bs = msg.get("face_params"), msg.get("bs_multipliers")
-                if fp is None and bs is None:
-                    if getattr(self.face, "custom_bs_multipliers", None) or \
-                       getattr(self.face, "custom_face_params", None):
-                        set_controls(None, None)  # panel reset client-side
-                else:
-                    try:
-                        face_p, bs_m, warns = validate_controls(
-                            fp if fp is not None else {}, bs if bs is not None else {})
-                        for w in warns:
-                            log.warning("tuning panel: dropped %s", w)
-                        set_controls(face_p, bs_m)
-                    except TypeError as exc:
-                        log.warning("ignoring bad tuning payload (%s)", exc)
+            voice = self._apply_overrides(msg)
             self._cancel.clear()
-            await self._speak(utt_id, text, voice)
+            if kind == "speak":
+                await self._speak(utt_id, text, voice)
+            else:
+                await self._chat(utt_id, text, voice)
         elif kind == "cancel":
             self._cancel.set()
             log.info("cancel requested")
@@ -124,19 +94,130 @@ class WsSession:
         else:
             await self.ws.send_json(P.error_msg(f"unknown message type: {kind!r}"))
 
+    def _apply_overrides(self, msg: dict) -> str | None:
+        """Per-request voice / actor / tuning-panel overrides, shared by
+        speak + chat. Returns the validated voice id (None = default)."""
+        # Optional per-request voice override (UI dropdown). Validated
+        # against the catalog so arbitrary strings never reach Kokoro's
+        # voice loader (which would raise mid-utterance).
+        voice = msg.get("voice")
+        if voice is not None:
+            voice = str(voice)
+            if voice not in VOICE_IDS:
+                if voice:
+                    log.warning("ignoring unknown voice %r (not in catalog)", voice)
+                voice = None
+        # Optional actor/style override (UI dropdown) — only sources that
+        # implement set_style() (the NIM) honour it; others ignore it.
+        style = msg.get("style")
+        set_style = getattr(self.face, "set_style", None)
+        if style is not None and set_style is not None:
+            try:
+                set_style(str(style))
+            except ValueError as exc:
+                log.warning("ignoring bad style %r (%s)", style, exc)
+        # Optional tuning-panel overlay (UI sliders): face params +
+        # blendshape multipliers layered on the preset. Validated and
+        # clamped against the control catalog; absent fields CLEAR the
+        # overlay (back to preset-only) so the client can send its full
+        # state on every utterance. Only set_controls() sources honour it.
+        set_controls = getattr(self.face, "set_controls", None)
+        if set_controls is not None:
+            fp, bs = msg.get("face_params"), msg.get("bs_multipliers")
+            if fp is None and bs is None:
+                if getattr(self.face, "custom_bs_multipliers", None) or \
+                   getattr(self.face, "custom_face_params", None):
+                    set_controls(None, None)  # panel reset client-side
+            else:
+                try:
+                    face_p, bs_m, warns = validate_controls(
+                        fp if fp is not None else {}, bs if bs is not None else {})
+                    for w in warns:
+                        log.warning("tuning panel: dropped %s", w)
+                    set_controls(face_p, bs_m)
+                except TypeError as exc:
+                    log.warning("ignoring bad tuning payload (%s)", exc)
+        return voice
+
     async def _speak(self, utt_id: str, text: str, voice: str | None = None) -> None:
+        """Raw utterance: synthesize the given text exactly (testing / A/B)."""
         sentences = split_sentences(text)
         if not sentences:
             await self.ws.send_json(P.error_msg("nothing to speak"))
             return
 
+        async def source():
+            for s in sentences:
+                yield s
+
+        await self._run_utterance(utt_id, source(), text, voice)
+
+    async def _chat(self, utt_id: str, user_text: str, voice: str | None) -> None:
+        """Agent turn: stream the LLM reply through the same utterance
+        pipeline, one sentence at a time, as each sentence completes.
+
+        The avatar starts speaking from the first sentence while the LLM is
+        still generating; agent_text messages carry each completed sentence
+        to the transcript UI. Conversation history is kept per session
+        (bounded) and prefixed with the persona system prompt.
+        """
+        if self.llm is None:
+            await self.ws.send_json(P.error_msg(
+                "chat is disabled: LLM_BASE_URL is not configured"))
+            return
+
+        self._history.append({"role": "user", "content": user_text})
+        messages = ([{"role": "system", "content": settings.llm_system_prompt}]
+                    + self._history[-settings.llm_history_messages:])
+
+        spoken: list[str] = []
+
+        async def source():
+            try:
+                async for sent in sentences_from_deltas(
+                        self.llm.stream_deltas(messages)):
+                    spoken.append(sent)
+                    await self.ws.send_json(P.agent_text_msg(utt_id, sent))
+                    yield sent
+            except LLMUnavailable as exc:
+                # Raised where it is consumed (the utterance loop) — turn it
+                # into the standard utterance failure so partial sentences
+                # already spoken stay coherent.
+                raise RuntimeError(f"LLM failed: {exc}") from exc
+
+        try:
+            await self._run_utterance(utt_id, source(),
+                                      f"chat: {user_text}", voice)
+        finally:
+            if spoken:
+                self._history.append(
+                    {"role": "assistant", "content": " ".join(spoken)})
+            else:
+                # Nothing was spoken (LLM empty or failed): drop the user
+                # turn so a retry isn't polluted by an unanswered message.
+                if self._history and self._history[-1]["role"] == "user" \
+                        and self._history[-1]["content"] == user_text:
+                    self._history.pop()
+            # Keep the prompt bounded even on very long sessions.
+            self._history = self._history[-settings.llm_history_messages * 2:]
+
+    async def _run_utterance(self, utt_id: str, sentences: AsyncIterator[str],
+                             dump_text: str, voice: str | None) -> None:
+        """Core utterance loop: pull sentences from an async source (a fixed
+        list for `speak`, the LLM stream for `chat`) and run each through
+        TTS -> audio + face relay, exactly as before. Cancel is checked
+        between sentences; the source is always closed so an abandoned LLM
+        stream doesn't linger.
+        """
         await self.ws.send_json(P.state_msg("thinking"))
         await self.ws.send_json(P.begin_msg(utt_id, settings.sample_rate))
 
-        dump = UtteranceDump.create(utt_id, text, self.face.name)
+        dump = UtteranceDump.create(utt_id, dump_text, self.face.name)
+        count = 0
         try:
             offset_ms = 0.0
-            for i, sentence in enumerate(sentences):
+            i = 0
+            async for sentence in sentences:
                 if self._cancel.is_set():
                     log.info("utterance %s cancelled after %d sentence(s)", utt_id, i)
                     return
@@ -152,14 +233,22 @@ class WsSession:
                     dump.add_sentence(i, sentence, offset_ms, audio.duration_ms,
                                       audio.wav_bytes, audio.words, frames)
                 offset_ms += audio.duration_ms
+                count += 1
+                i += 1
 
+            if count == 0:
+                await self.ws.send_json(P.error_msg(
+                    "nothing to speak (empty source)"))
+                return
             await self.ws.send_json(P.state_msg("speaking"))
             await self.ws.send_json(P.end_msg(utt_id))
-        except Exception as exc:  # TTS failure etc.
+        except Exception as exc:  # TTS/LLM failure etc.
             log.exception("utterance %s failed", utt_id)
             await self.ws.send_json(P.error_msg(f"synthesis failed: {exc}"))
             await self.ws.send_json(P.end_msg(utt_id))
         finally:
+            if hasattr(sentences, "aclose"):
+                await sentences.aclose()
             if dump:
                 dump.write()
 

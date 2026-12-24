@@ -2,12 +2,18 @@
  * AvatarSocket — WebSocket client for the avatar backend.
  *
  * Protocol (JSON text frames):
- *   Client -> Server:  {type:"speak", text, utt_id, voice?, style?,
+ *   Client -> Server:  {type:"speak"|"chat", text, utt_id, voice?, style?,
  *                       face_params?, bs_multipliers?} | {type:"cancel"} | {type:"ping"}
  *   Server -> Client:  {type:"begin", utt_id, sample_rate, shapes}
  *                      {type:"sentence", utt_id, index, duration_ms, audio_b64}
  *                      {type:"face", utt_id, frames:[[t_ms, w0..w51], ...]}  (batched)
- *                      {type:"state", state} | {type:"end", utt_id} | {type:"error", message}
+ *                      {type:"state", state} | {type:"agent_text", utt_id, text}
+ *                      {type:"end", utt_id} | {type:"error", message}
+ *
+ * "chat" routes the text through the avatar's LLM: the reply streams back
+ * sentence-by-sentence as ordinary utterance messages (the avatar speaks
+ * while the LLM is still generating); each completed sentence also arrives
+ * as agent_text for the transcript UI. "speak" says the text verbatim.
  *
  * Face weights `w` are index-aligned to the `shapes` array sent in `begin`
  * (the canonical ARKit 52 list), which keeps frames compact.
@@ -17,6 +23,7 @@ export interface ServerEvents {
   onSentence?: (uttId: string, index: number, durationMs: number, audioB64: string) => void;
   onFace?: (uttId: string, tMs: number, weights: number[]) => void;
   onState?: (state: string) => void;
+  onAgentText?: (uttId: string, text: string) => void;
   onEnd?: (uttId: string) => void;
   onError?: (message: string) => void;
   onOpen?: () => void;
@@ -61,19 +68,21 @@ export class AvatarSocket {
           }
           break;
         case "state": this.handlers.onState?.(msg.state); break;
+        case "agent_text": this.handlers.onAgentText?.(msg.utt_id, msg.text); break;
         case "end": this.handlers.onEnd?.(msg.utt_id); break;
         case "error": this.handlers.onError?.(msg.message); break;
       }
     };
   }
 
-  sendSpeak(text: string, opts?: {
-    voice?: string; style?: string;
-    faceParams?: Record<string, number>;
-    bsMultipliers?: Record<string, number>;
-  }): string {
+  private sendUtterance(type: "speak" | "chat", text: string,
+                        opts?: {
+                          voice?: string; style?: string;
+                          faceParams?: Record<string, number>;
+                          bsMultipliers?: Record<string, number>;
+                        }): string {
     const uttId = (crypto.randomUUID?.() ?? String(Date.now()));
-    const payload: Record<string, unknown> = { type: "speak", text, utt_id: uttId };
+    const payload: Record<string, unknown> = { type, text, utt_id: uttId };
     if (opts?.voice) payload.voice = opts.voice;
     if (opts?.style) payload.style = opts.style;
     // Tuning-panel overlay: sent only when the user has customized the
@@ -82,6 +91,24 @@ export class AvatarSocket {
     if (opts?.bsMultipliers) payload.bs_multipliers = opts.bsMultipliers;
     this.ws?.send(JSON.stringify(payload));
     return uttId;
+  }
+
+  /** Say the text verbatim (testing / A-B). */
+  sendSpeak(text: string, opts?: {
+    voice?: string; style?: string;
+    faceParams?: Record<string, number>;
+    bsMultipliers?: Record<string, number>;
+  }): string {
+    return this.sendUtterance("speak", text, opts);
+  }
+
+  /** Ask the avatar's LLM; the reply streams back as utterance messages. */
+  sendChat(text: string, opts?: {
+    voice?: string; style?: string;
+    faceParams?: Record<string, number>;
+    bsMultipliers?: Record<string, number>;
+  }): string {
+    return this.sendUtterance("chat", text, opts);
   }
 
   sendCancel(): void {
