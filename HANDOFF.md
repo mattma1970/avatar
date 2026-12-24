@@ -1,5 +1,12 @@
 # HANDOFF NOTES - next agent (opencode + third-party coding model)
-Date: 2026-12-24 (session 2: RPM character support + voice selector). Supersedes earlier drafts.
+Date: 2026-12-24 (session 2, end-of-day state). Supersedes earlier drafts.
+Session 2 delivered, in order: RPM character support (multi-morph-mesh
+driving + head framing, Matt + AfroMale), Kokoro voice selector (28 packs),
+A2F expressiveness (actor presets + tuning panel + saved custom actors),
+the james-not-claire serving discovery, and the full agent loop
+(browser STT -> local llama.cpp LLM on the same GPU -> streaming avatar
+replies, ~500 ms to first audio). All shipped, verified, committed and
+pushed (HEAD 53ca534).
 
 ## Mission
 Improve the avatar's lip-sync quality. Established by audit: the head model
