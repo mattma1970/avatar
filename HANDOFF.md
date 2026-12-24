@@ -312,6 +312,13 @@ runs on this box at all (coding happens via third-party API). Consequences:
   - STILL MISSING vs a real agent: streaming STT (Web Speech is one-shot
     final transcripts, no partial audio to the server), AEC, tools/RAG,
     streaming TTS (Level 2).
+  - FIXED (found live in chat): misaki leaves SOME tokens' start/end_ts
+    None (quotes/numbers/ITN text, common in LLM output) -> kokoro_tts
+    float(None) killed an utterance mid-reply ("synthesis failed: float()
+    argument must be... NoneType"). Word timing is best-effort metadata
+    (NIM path ignores it): None-timestamp tokens are now skipped and the
+    whole per-chunk token loop is guarded so timing can NEVER fail
+    synthesis. Verified on gnarly quote/number/dash/ellipsis sentences.
 
 ## Open items (priority order)
 0. DISCOVERY (2026-12-24 evening, pre-diffusion work): the NIM has been

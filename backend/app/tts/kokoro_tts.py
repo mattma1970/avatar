@@ -14,11 +14,14 @@ phoneme timing from instead of the naive grapheme heuristic in facesource/.
 from __future__ import annotations
 
 import io
+import logging
 import wave
 
 import numpy as np
 
 from .base import SentenceAudio, WordSpan
+
+log = logging.getLogger(__name__)
 
 # Tokens whose "phonemes" are punctuation only carry no mouth movement.
 _PUNCT_CHARS = set(".,;:!?…'\"`\u2013\u2014-()[]{} \t\n")
@@ -53,18 +56,29 @@ class KokoroTTS:
             chunks.append(chunk)
             # misaki attaches real per-word timestamps (seconds) + IPA to each
             # token; join_timestamps has already run by the time we see them.
-            # Punctuation-only tokens and degenerate spans are dropped so the
-            # face source only ever sees speech.
-            for tok in (getattr(res, "tokens", None) or []):
-                ph = (tok.phonemes or "").strip()
-                if not ph or all(ch in _PUNCT_CHARS for ch in ph):
-                    continue
-                start = float(tok.start_ts) * 1000.0 + offset_ms
-                end = float(tok.end_ts) * 1000.0 + offset_ms
-                if end <= start:
-                    continue
-                words.append(WordSpan(text=tok.text, start_ms=start,
-                                      end_ms=end, phonemes=ph))
+            # Dropped tokens: punctuation-only, degenerate spans, and
+            # UNALIGNED tokens (misaki leaves some start/end_ts None —
+            # happens with quotes/numbers/ITN text, common in LLM output;
+            # found live 2026-12-24: float(None) killed a chat utterance).
+            # Word timing is best-effort metadata (the NIM path ignores it;
+            # phoneme sources fall back to heuristics) — it must NEVER fail
+            # the utterance, so the whole loop is guarded.
+            try:
+                for tok in (getattr(res, "tokens", None) or []):
+                    ph = (tok.phonemes or "").strip()
+                    if not ph or all(ch in _PUNCT_CHARS for ch in ph):
+                        continue
+                    if tok.start_ts is None or tok.end_ts is None:
+                        continue
+                    start = float(tok.start_ts) * 1000.0 + offset_ms
+                    end = float(tok.end_ts) * 1000.0 + offset_ms
+                    if end <= start:
+                        continue
+                    words.append(WordSpan(text=tok.text, start_ms=start,
+                                          end_ms=end, phonemes=ph))
+            except Exception:
+                log.warning("word timing failed for one chunk; "
+                            "continuing without it", exc_info=True)
             offset_ms += len(chunk) * 1000.0 / self.sample_rate
         if not chunks:
             raise RuntimeError(f"Kokoro produced no audio for: {sentence!r}")
