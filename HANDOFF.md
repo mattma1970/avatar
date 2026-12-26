@@ -370,142 +370,53 @@ runs on this box at all (coding happens via third-party API). Consequences:
     (NIM path ignores it): None-timestamp tokens are now skipped and the
     whole per-chunk token loop is guarded so timing can NEVER fail
     synthesis. Verified on gnarly quote/number/dash/ellipsis sentences.
+  - PROJECT TRACKING MOVED TO LINEAR (2026-12-26): one team AVA; three
+    stage PROJECTS (NIM quality auditions / Level 2 streaming /
+    Continuous voice input) + labeled backlog issues AVA-2..18; ground
+    rules pinned as a team doc. The Open items section below is now a
+    pointer + preserved facts. OpenCode reaches Linear via the official
+    MCP server (OAuth, connected 2026-12-26; remote-box sign-in needed
+    the API-driven attempt + serving the auth URL through the frontend
+    container — one-time).
 
-## Open items (priority order)
-0. DISCOVERY (2026-12-24 evening, pre-diffusion work): the NIM has been
-   serving JAMES_v2.3 all along, not claire - the samples-repo configs are
-   NIM 2.0 SCHEMA (nested inference_type/regression_model/diffusion_model)
-   but image 1.3's parsers read the FLAT a2f.inference_model_id, which
-   those configs never set, so the mounted config deep-merges over the
-   image default (james_v2.3 + james_topo2 blendshapes). PROOF: service
-   log "Will use A2F stylization ids: inference_model_id=james_v2.3",
-   init generated /tmp/a2x/james_v2.3.trt. A2F_3D_MODEL_NAME=claire never
-   took effect. Consequences: (a) all "claire defaults" baselines in the
-   dump history are actually james-with-claire-YAML-face-params - the
-   param A/B deltas remain VALID (fixed model, params varied); (b) model
-   switching on 1.3 requires the 1.3 FLAT schema (a2f.inference_model_id:
-   claire_v2.3|mark_v2.3|james_v2.3 + blendshape_id + tongue ids - see
-   /opt/sample_configs/claire_stylization_config.yaml in the image); (c)
-   the 2.0-schema diffusion configs (multi_v3.2) cannot work on 1.3 - the
-   only bundled diffusion net is james-diffusion_v0.1 (james identity,
-   2 diffusion steps, outputs geometry; network_info.json in
-   /data/a2f/nets_fullface/james-diffusion_v0.1).
-1. DONE this session: image pull, NIM up (init chmod fix), port resolved
-   (host 52000), backend on NIM source, debug tooling, baseline + NIM dumps,
-   A/B delta reported.
-2. DONE (2026-12-23 evening): subjective judgment - NIM clears the bar; the
-   one visible flaw (first-utterance audio-leads-face) was root-caused and
-   fixed by Level 1 streaming (see Current state).
-3. Judge MATT in the browser (http://localhost:8080, HUD on; first load:
-   pick ARKit GLB + /characters/Matt/Matt.glb - localStorage remembers it).
-   Then A/B visually against arkit52.glb with the standard sentence.
-3b. WHOLE-BODY ANIMATIONS — SHIPPED (2026-12-26, session 3). frontend/src/
-   avatar/bodyAnimation.ts: per-character clip catalog (Matt + AfroMale;
-   convention fallback <name>Animations.glb for dropped RPM exports, roles
-   inferred from clip names), tracks rebound onto the character rig by bone
-   name (unbindable *_end helper tracks dropped — Matt exact 1836/2241),
-   state machine idle/listening/speaking=Still, thinking=Distracted (Matt) /
-   NailIdle (AfroMale), 0.4 s crossfades, one-shot gestures after 15-35 s of
-   idle/listening (ArmStretch/NeckStretch/Swipe/Texting; HeadNod/ArmStretch/
-   DwarfIdle), 10 s cap, instant interrupt on speak/think. Procedural sway
-   x0.3 when body clips own the Head bone. Agent state now actually reaches
-   the avatar (App pushes setStatus -> avatar.setState — the seam existed
-   but was NEVER called before). Ground disc follows full-body feet
-   (scene.setGround + ARKitGLBAvatar.groundY; head-only assets unchanged).
-   Draco: decoder vendored to frontend/public/draco/ (RPM anim GLBs declare
-   KHR_draco REQUIRED even with zero meshes — bare GLTFLoader throws; both
-   loaders now carry DRACOLoader). REMAINING under 3b: (a) user judgment in
-   the browser (pick Matt, watch states + a gesture; zoom out — feet land
-   on the disc now), (b) AfroMale Sitting/SitToStand/StandToSit need a
-   sit/stand UX toggle (deliberately unwired — pose-change clips), (c) idle
-   gesture frequency/cap are constants (GESTURE_GAP/GESTURE_CAP) if the
-   pacing feels off, (d) per-character default view could pre-zoom to the
-   whole body for full-body characters (today the user drags/zooms once and
-   localStorage remembers it).
-3c. GAZE LAYER — SHIPPED (2026-12-26, session 3, user-requested). The RPM
-   idle clips bake a distant up-left gaze (Still at loop mid: +3.5° pitch,
-   -3.2° yaw; live error vs the home camera 16.5° — "looks at a distant point
-   above my head"). avatar/gaze.ts solves eye contact with the camera every
-   frame, additive over the mixer's bone writes (world-space conjugation,
-   no drift; holds through sway/gestures/camera pans — the eyes FOLLOW the
-   view controls). Eyes lead (clamped ±28°/±22°), head trails 35%
-   (±14°/°10°); wander + saccades + speaking glance-aways + thinking
-   look-away keep it alive; GazePanel (topbar "Gaze") gives manual resting
-   head/eye offsets, PER-CHARACTER localStorage, auto on/off; rigs probed:
-   RPM eye bones (bind-pose axis-calibrated) → eyeLook morphs + pivot
-   (arkit52) → pivot-only. Update order in ARKitGLBAvatar.update: body
-   mixer → gaze → morph writes (gaze weights max-blend like blinks) → sway
-   (+gaze pivot offsets; pitch-up = NEGATIVE X rotation). GOTCHAs fixed
-   pre-ship via the smoke test: scratch-quat ALIASING in the conjugation
-   (pq read into the same scratch later .invert()ed → 0.3° command produced
-   37.7°, divergence to the clamps — fixed with a dedicated q3) and an
-   inverted pitch sign in the Euler convention. REMAINING under 3c:
-   (a) user judgment in the browser — Matt should make eye contact now;
-   tune via the Gaze panel; (b) MORPH_RANGE_DEG=20 is a guessed eyeLook
-   weight-1.0 angle for the arkit52 fallback — tune if it over/under-shoots;
-   (c) gaze max-blends over the NIM's eyeLook outputs — watch for interplay
-   during speech; (d) saccade/wander constants at the top of gaze.ts are
-   the feel knobs.
-   (e) 2026-12-26 followup FIXED: user saw a 1-2 frame head snap to the
-   clip pose every ~5-6 s ("shutter glitch"). Reproduced headlessly:
-   jumps at exactly the Still clip's 6.03 s loop period - RPM clips are
-   NOT authored to wrap cleanly (first keyframe is a ~6 deg pose spike vs
-   the end pose); hard LoopRepeat snapped once per loop since 3b shipped,
-   and the gaze baseline made it read as "reverting". Fix in
-   bodyAnimation.ts: twin-clip SELF-CROSSFADE at the wrap (each looping
-   clip gets a clone; 0.25 s before the end the outgoing twin fades out
-   while the twin fades in from t=0). .smoke/glitch_hunt.mjs is the
-   regression test (asserts zero >0.2 deg/frame discontinuities over
-   30 s; previously 6.3 deg yaw jumps at every wrap). Also: gaze_smoke's
-   morph center-cam assertion relaxed to "small" - the wander micro-life
-   dithers dead-ahead weights by design and the exact-zero check was
-   phase-luck flaky.
-4. Try the REAL stylization models (mark/james weights, not just their
-   param presets - that audition already shipped, see Current state):
-   on image 1.3 this needs a 1.3-FLAT-SCHEMA config (see open item 0):
-   a2f.inference_model_id: mark_v2.3 + blendshape_id: mark_topo1_v2.3 +
-   tongue ids from /data/a2f-sdk-blendshape/ - drop it in
-   ~/a2f-samples/quick-start/configs/ as <name>_stylization_config.yaml and
-   A2F_3D_MODEL_NAME=<name> docker compose up -d (init regenerates TRT;
-   a2f-3d-init-data must stay world-writable). Then re-run
-   dump_utterance --reuse + report (same standard sentence + voice).
-   NOTE: this restarts the NIM - coordinate with whoever is judging.
-5. DIFFUSION AUDITION (user's curiosity: naturalness of diffusion vs
-   regression): on 1.3 = flat-schema config with
-   inference_model_id: james-diffusion_v0.1 (the ONLY bundled diffusion
-   net; james identity) - honest comparison is james-regression vs
-   james-diffusion (same identity, different inference type). multi_v3.2
-   (identity-conditioned, what the 2.0 configs reference) needs a NIM 2.x
-   upgrade: ~36 GB image, 2.0 config schema, NIM_MANIFEST_PROFILE
-   mechanics, re-validate the 1.2.0 proto wheel. Measure latency after
-   any switch: ws_stream_probe (Level 1 margin was large under regression;
-   diffusion cost unknown).
-5. Blendshape quirk layer (experiment 5): per-shape multipliers/offsets via
-   A2F_FACE_PARAMS-style config or a UI control (JawOpen/MouthSmile have
-   the strongest visual impact per the proto notes; blinkStrength/
-   blinkOffset are per-request keys not used by any preset yet). NOTE:
-   multipliers shipped 2026-12-24 (tuning panel + custom actors); what
-   remains here is OFFSETS (resting-pose quirks) + per-character overlays.
-6. Wheel is 1.2.0 vs image 1.3: no drift seen on ProcessAudioStream; if any
-   other call errors on schema, recompile vendored protos with upstream
-   proto/generate_code_from_protos.py inside the backend container.
-7. Fallback-path plan (only if NIM loses): phoneme table retune
-   (amplitudes/timing) - the phoneme source stays alive as the control group.
-8. Level 2 true streaming (chunked TTS audio interleaved with paced NIM
-   feeding) + mid-sentence cancel + agent loop in orchestrator.py - design
-   recorded in the Roadmap section below.
-9. END-OF-SPEECH DETECTION (future upgrade, needed for continuous
-   hands-free input). Today the mic is push-to-talk hold-to-capture
-   (fixed 2026-12-26, see Current state): the utterance boundary is the
-   physical button release, which is correct but manual. When we move to
-   continuous listening, we need server-side VAD (silero-vad or
-   webrtcvad on the mic stream) + a trailing-silence window (~300-500 ms)
-   to fire the end-of-speech event, replacing the release as the send
-   trigger — the sendHeldUtterance seam in App.tsx is the single place
-   to swap. That work naturally pairs with streaming STT (Web Speech's
-   vendor-cloud recognizer is not usable for continuous local audio;
-   expect a server-side STT like faster-whisper feeding the same
-   utterance boundary).
+## Open items -> TRACKED IN LINEAR (AVA team) since 2026-12-26
+
+Structure: finishable STAGES are Linear PROJECTS — "NIM quality
+auditions" (AVA-2 mark/james stylization + AVA-3 diffusion), "Level 2 —
+true end-to-end streaming" (AVA-4..8 under 4 milestones; design in the
+Roadmap section below), "Continuous voice input" (AVA-9 VAD
+end-of-speech, AVA-10 server-side STT, AVA-11 AEC; parked). Ongoing
+THREADS are labeled backlog issues (labels frontend/backend/nim/
+judgment): AVA-12 judgment sitting — HIGH, the session-3 verification
+(merges old items 3 / 3b-a / 3c-a); AVA-13 AfroMale sit/stand toggle;
+AVA-14 gesture pacing + per-character default view; AVA-15 gaze tuning
+pass; AVA-16 ToonGirl decision; AVA-17/18 parked contingencies (proto
+recompile / phoneme fallback retune). Ground rules + serving gotchas
+are pinned as the team doc "Avatar project — ground rules & runbook
+pointers". Session workflow: pull AVA Todo/in-progress at session
+start; close work as Linear status changes + comments. THIS file keeps
+the technical narrative (Current state + Roadmap below); Linear owns
+what's-open-and-prioritized.
+
+Preserved load-bearing facts from the old numbered list (full text now
+in the linked Linear issues):
+- The NIM has served JAMES_v2.3 all along, not claire: image 1.3's
+  parsers read the FLAT a2f.inference_model_id, which the 2.0-schema
+  quick-start configs never set, so the mounted config deep-merges over
+  the image default (james_v2.3 + james_topo2 blendshapes). PROOF:
+  service log "Will use A2F stylization ids: inference_model_id=
+  james_v2.3"; init generated /tmp/a2x/james_v2.3.trt.
+  A2F_3D_MODEL_NAME=claire never took effect. All "claire defaults"
+  baselines in the dump history are actually james-with-claire-YAML-
+  params — the param A/B deltas remain VALID (fixed model, params
+  varied). Model switching on 1.3 = flat schema (AVA-2); the only
+  bundled diffusion net is james-diffusion_v0.1 (AVA-3); multi_v3.2
+  needs a NIM 2.x upgrade.
+- The old "STILL MISSING vs a real agent" list (streaming STT, AEC,
+  end-of-speech detection) is the Continuous-voice-input project;
+  push-to-talk hold-to-capture shipped 2026-12-26 (see Current state).
+- Wheel 1.2.0 vs image 1.3 proto status: no drift on ProcessAudioStream
+  (AVA-17). Phoneme source stays alive as the control group (AVA-18).
 
 ## Roadmap: Level 2 — true end-to-end streaming (design recorded 2026-12-23)
 
@@ -561,6 +472,9 @@ already handles sparse frame arrival).
 
 ## Your first moves
 1. Read this file, scripts/SWITCHOVER.md (runbook), backend/proto/NOTES.md.
+   Project tracking lives in LINEAR (AVA team) — pull Todo/in-progress
+   issues at session start (the "linear" MCP server is connected to
+   OpenCode; ground rules + serving gotchas: the pinned team doc).
 2. Verify the stack: `docker compose ps` + `curl localhost:8000/health` ->
    face_source should be audio2face-3d-nim (repo .env pins it); if the NIM
    containers are down: `cd ~/a2f-samples/quick-start && NGC_API_KEY exported
@@ -575,16 +489,11 @@ already handles sparse frame arrival).
    scripts/face_report.py on any pair for numbers. For the body layer: pick
    Matt, watch idle -> thinking (Distracted) -> speaking crossfades, wait
    15-35 s for a gesture, zoom out (feet land on the ground disc now).
-4. Immediate queue: (a) judge Matt (user's RPM avatar) vs arkit52.glb
-   visually, now WITH body animation + view controls in play, (b) then
-   mark/james NIM stylizations (restarts the NIM), (c) then Level 2
-   streaming (design in Roadmap below), (d) 3b remains: sit/stand UX toggle
-   for AfroMale, gesture pacing tuning. USER NOTE (2026-12-26): a new
-   character drop appeared — frontend/public/characters/ToonGirl/ (raw
-   blend/fbx/glb/obj + textures, ~350 MB) and a copy at
-   public/characters/toongirl.glb (90 MB, untracked, user-added, NOT in the
-   image: a frontend rebuild is needed to serve it). SCANNED (session 3):
-   custom 470-joint rig, 11 meshes, ZERO morph targets, zero animations ->
-   it CANNOT lip-sync on this pipeline (the face layer is ARKit-morph-based)
-   and has no RPM clips. To use it the user needs ARKit-52 shape keys
-   authored (the .blend source is in the drop) — or accept a static face.
+4. Immediate queue: tracked in Linear — AVA-12 judgment sitting first
+   (Matt vs arkit52, body + gaze in play), then the NIM auditions
+   project (AVA-2/3 — restarts the NIM), then Level 2 streaming
+   (AVA-4..8, design in Roadmap below). ToonGirl character drop:
+   SCANNED (session 3) — 470-joint rig, ZERO morph targets, cannot
+   lip-sync on this pipeline; tracked as AVA-16 (ARKit-52 shape keys
+   or accept a static face; the 348 MB raw drop + 87 MB GLB stay out
+   of git; the .blend source is in the drop).
