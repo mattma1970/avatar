@@ -360,7 +360,7 @@ runs on this box at all (coding happens via third-party API). Consequences:
     layer finally gets a listening signal; it was never set anywhere).
     Barge-in at button-down is unchanged.
   - STILL MISSING vs a real agent: end-of-speech detection (the mic is
-    explicit-release only — see open item 9), streaming STT (Web Speech
+    explicit-release only — Linear AVA-9/10/11), streaming STT (Web Speech
     is one-shot final transcripts, no partial audio to the server), AEC,
     tools/RAG, streaming TTS (Level 2).
   - FIXED (found live in chat): misaki leaves SOME tokens' start/end_ts
