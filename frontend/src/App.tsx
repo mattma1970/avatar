@@ -124,6 +124,14 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
   const recogRef = useRef<SpeechRecognitionLike | null>(null);
+  // Hold-to-capture push-to-talk: while the button is held we only
+  // ACCUMULATE transcript; the chat message is sent once, on release, so
+  // the LLM always sees the complete utterance. (Chrome finalizes results
+  // on any mid-sentence pause, which used to leak partial sends.)
+  const holdingRef = useRef(false);
+  const finalRef = useRef("");
+  const interimRef = useRef("");
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ---- scene + render loop (mount once) ----
   useEffect(() => {
@@ -443,47 +451,105 @@ export default function App() {
     setText("");
   };
 
-  /** Push-to-talk: hold the mic; release (or a pause) ends the utterance.
-   * Starting the mic interrupts the avatar (barge-in). Speech-to-text runs
-   * in the browser (Web Speech API; Chrome/Edge; vendor cloud). */
-  const startListening = () => {
-    if (!SpeechRecognitionCtor || !socketRef.current) return;
-    cancel(); // barge-in: silence the avatar before opening the mic
-    const r = new SpeechRecognitionCtor();
+  /** Push-to-talk, hold-to-capture: the recognizer runs while the button is
+   * held and NOTHING is sent until release — the model always gets the full
+   * utterance. Starting the mic still interrupts the avatar (barge-in), and
+   * the avatar shows "listening" while you talk. Speech-to-text runs in the
+   * browser (Web Speech API; Chrome/Edge; vendor cloud).
+   *
+   * Chrome quirks this absorbs: it finalizes a result on any mid-sentence
+   * PAUSE (which used to send partial input mid-hold), and it can kill the
+   * session even in continuous mode — so finals accumulate in a ref and a
+   * fresh recognizer spawns whenever the session dies while still held.
+   * True END-OF-SPEECH DETECTION (server-side VAD) is the future upgrade
+   * for continuous, hands-free input; this is the explicit-release
+   * stopgap. */
+  const sendHeldUtterance = () => {
+    const said = `${finalRef.current} ${interimRef.current}`.replace(/\s+/g, " ").trim();
+    finalRef.current = "";
+    interimRef.current = "";
+    setInterim("");
+    setListening(false);
+    if (!said) { setStatus("idle"); return; }
+    setTranscript((t) => [...t, { role: "user", text: said }]);
+    setStatus("thinking");
+    sendTimeRef.current = performance.now();
+    socketRef.current?.sendChat(said, {
+      voice: voice || undefined,
+      style: actor || undefined,
+      faceParams: panelDirty ? faceValues : undefined,
+      bsMultipliers: panelDirty ? bsValues : undefined,
+    });
+  };
+
+  const makeRecognition = (): SpeechRecognitionLike => {
+    const r = new SpeechRecognitionCtor!();
     r.lang = "en-US";
-    r.continuous = false;
+    r.continuous = true;
     r.interimResults = true;
     r.onresult = (e) => {
-      let finalTxt = "";
       let interimTxt = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
-        if (res.isFinal) finalTxt += res[0].transcript;
+        if (res.isFinal) finalRef.current += res[0].transcript;
         else interimTxt += res[0].transcript;
       }
+      interimRef.current = interimTxt;
       setInterim(interimTxt);
-      if (finalTxt.trim()) {
-        setInterim("");
-        const said = finalTxt.trim();
-        setTranscript((t) => [...t, { role: "user", text: said }]);
-        setStatus("thinking");
-        sendTimeRef.current = performance.now();
-        socketRef.current?.sendChat(said, {
-          voice: voice || undefined,
-          style: actor || undefined,
-          faceParams: panelDirty ? faceValues : undefined,
-          bsMultipliers: panelDirty ? bsValues : undefined,
-        });
+    };
+    r.onerror = (e) => {
+      // Unrecoverable mic/permission errors end the hold; onend then sends
+      // whatever was captured. Transient errors (no-speech etc.) are
+      // covered by the restart in onend.
+      const err = (e as { error?: string }).error;
+      if (err === "not-allowed" || err === "service-not-allowed" || err === "audio-capture") {
+        holdingRef.current = false;
       }
     };
-    r.onerror = () => setListening(false);
-    r.onend = () => { setListening(false); setInterim(""); };
-    recogRef.current = r;
-    try { r.start(); setListening(true); } catch { setListening(false); }
+    r.onend = () => {
+      if (recogRef.current === r && holdingRef.current) {
+        // Session died mid-hold (pause timeout, network blip): keep
+        // capturing with a fresh recognizer. If the spawn fails, leave the
+        // hold alive — release still sends what was captured.
+        try {
+          const next = makeRecognition();
+          recogRef.current = next;
+          next.start();
+        } catch { /* dead mic: release-time send covers it */ }
+        return;
+      }
+      if (recogRef.current === r) recogRef.current = null;
+      if (!holdingRef.current) sendHeldUtterance();
+    };
+    return r;
   };
+
+  const startListening = () => {
+    if (!SpeechRecognitionCtor || !socketRef.current || holdingRef.current) return;
+    cancel(); // barge-in: silence the avatar before opening the mic
+    if (stopTimerRef.current) { clearTimeout(stopTimerRef.current); stopTimerRef.current = null; }
+    holdingRef.current = true;
+    finalRef.current = "";
+    interimRef.current = "";
+    setInterim("");
+    setStatus("listening");
+    const r = makeRecognition();
+    recogRef.current = r;
+    try { r.start(); setListening(true); } catch { holdingRef.current = false; setStatus("idle"); }
+  };
+
   const stopListening = () => {
-    recogRef.current?.stop();
+    if (!holdingRef.current) return;
+    holdingRef.current = false;
+    try { recogRef.current?.stop(); } catch { /* session already dead */ }
     setListening(false);
+    // Chrome finalizes pending speech after stop(), then fires onend,
+    // which sends. Fallback timer in case onend never fires.
+    stopTimerRef.current = setTimeout(() => {
+      stopTimerRef.current = null;
+      recogRef.current = null;
+      sendHeldUtterance();
+    }, 600);
   };
 
   // Keep the transcript scrolled to the newest entry.

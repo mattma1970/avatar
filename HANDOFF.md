@@ -340,9 +340,29 @@ runs on this box at all (coding happens via third-party API). Consequences:
     headphones or talk-between-pauses).
   - VERIFIED: speak regression unchanged; chat with LLM down -> clean
     error + end; full e2e pending LLM download completion.
-  - STILL MISSING vs a real agent: streaming STT (Web Speech is one-shot
-    final transcripts, no partial audio to the server), AEC, tools/RAG,
-    streaming TTS (Level 2).
+  - FIXED (2026-12-26, session 3): push-to-talk now HOLD-TO-CAPTURE. User
+    report: the avatar replied before they finished talking. Root cause:
+    Chrome's Web Speech recognizer finalizes a result on any mid-sentence
+    PAUSE, and the old onresult sent chat the moment a final landed (plus
+    continuous=false let the session die on pause, and trailing interim
+    was dropped at release). New semantics in App.tsx: while the mic
+    button is held, finals accumulate in a ref and NOTHING is sent;
+    continuous=true + a fresh recognizer is spawned in onend whenever the
+    session dies mid-hold (Chrome kills it on pause timeouts / network
+    blips even in continuous mode); unrecoverable onerror (not-allowed /
+    audio-capture / service-not-allowed) ends the hold; on release,
+    stop() lets Chrome finalize pending speech, then onend sends the ONE
+    accumulated transcript (trailing interim appended as a safety net,
+    whitespace-collapsed), with a 600 ms fallback timer if onend never
+    fires. Double-release/late-onend races are guarded by recogRef
+    identity checks + idempotent send (refs cleared on send). Bonus: the
+    avatar now shows the LISTENING state while the mic is held (body clip
+    layer finally gets a listening signal; it was never set anywhere).
+    Barge-in at button-down is unchanged.
+  - STILL MISSING vs a real agent: end-of-speech detection (the mic is
+    explicit-release only — see open item 9), streaming STT (Web Speech
+    is one-shot final transcripts, no partial audio to the server), AEC,
+    tools/RAG, streaming TTS (Level 2).
   - FIXED (found live in chat): misaki leaves SOME tokens' start/end_ts
     None (quotes/numbers/ITN text, common in LLM output) -> kokoro_tts
     float(None) killed an utterance mid-reply ("synthesis failed: float()
@@ -474,6 +494,18 @@ runs on this box at all (coding happens via third-party API). Consequences:
 8. Level 2 true streaming (chunked TTS audio interleaved with paced NIM
    feeding) + mid-sentence cancel + agent loop in orchestrator.py - design
    recorded in the Roadmap section below.
+9. END-OF-SPEECH DETECTION (future upgrade, needed for continuous
+   hands-free input). Today the mic is push-to-talk hold-to-capture
+   (fixed 2026-12-26, see Current state): the utterance boundary is the
+   physical button release, which is correct but manual. When we move to
+   continuous listening, we need server-side VAD (silero-vad or
+   webrtcvad on the mic stream) + a trailing-silence window (~300-500 ms)
+   to fire the end-of-speech event, replacing the release as the send
+   trigger — the sendHeldUtterance seam in App.tsx is the single place
+   to swap. That work naturally pairs with streaming STT (Web Speech's
+   vendor-cloud recognizer is not usable for continuous local audio;
+   expect a server-side STT like faster-whisper feeding the same
+   utterance boundary).
 
 ## Roadmap: Level 2 — true end-to-end streaming (design recorded 2026-12-23)
 
