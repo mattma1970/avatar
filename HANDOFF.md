@@ -471,7 +471,10 @@ already handles sparse frame arrival).
   backend/proto/NOTES.md (schema details + session history).
 
 ## Your first moves
-1. Read this file, scripts/SWITCHOVER.md (runbook), backend/proto/NOTES.md.
+1. Read VISION.md (the product vision & roadmap) + SPEC.md (the technical
+   contract: architecture, the Avatar Client Protocol, the swappable
+   seams), then this file, scripts/SWITCHOVER.md (runbook),
+   backend/proto/NOTES.md.
    Project tracking lives in LINEAR (AVA team) — pull Todo/in-progress
    issues at session start (the "linear" MCP server is connected to
    OpenCode; ground rules + serving gotchas: the pinned team doc).

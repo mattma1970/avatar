@@ -1,9 +1,11 @@
 # Avatar Spike — Talking Head with Pluggable Face Animation
 
-Minimal MVP scaffold for a real-time talking avatar: **FastAPI backend** (4090
-server) + **React/TypeScript frontend** (browser, Three.js). Built to answer
-one question fast: *does Audio2Face-3D-driven photoreal lip-sync look natural
-enough, or do we fall back to stylized characters?*
+A real-time talking avatar: **FastAPI backend** (GPU server) +
+**React/TypeScript frontend** (browser, Three.js). This began (2026-12) as
+a spike answering one question — *does Audio2Face-3D-driven lip-sync look
+natural enough?* — and grew into the foundation of the product in
+**VISION.md**: an embodied customer-service agent. The technical contract
+is **SPEC.md**; the session narrative is **HANDOFF.md**.
 
 ## Architecture
 
