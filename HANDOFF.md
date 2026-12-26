@@ -426,6 +426,20 @@ runs on this box at all (coding happens via third-party API). Consequences:
    (c) gaze max-blends over the NIM's eyeLook outputs — watch for interplay
    during speech; (d) saccade/wander constants at the top of gaze.ts are
    the feel knobs.
+   (e) 2026-12-26 followup FIXED: user saw a 1-2 frame head snap to the
+   clip pose every ~5-6 s ("shutter glitch"). Reproduced headlessly:
+   jumps at exactly the Still clip's 6.03 s loop period - RPM clips are
+   NOT authored to wrap cleanly (first keyframe is a ~6 deg pose spike vs
+   the end pose); hard LoopRepeat snapped once per loop since 3b shipped,
+   and the gaze baseline made it read as "reverting". Fix in
+   bodyAnimation.ts: twin-clip SELF-CROSSFADE at the wrap (each looping
+   clip gets a clone; 0.25 s before the end the outgoing twin fades out
+   while the twin fades in from t=0). .smoke/glitch_hunt.mjs is the
+   regression test (asserts zero >0.2 deg/frame discontinuities over
+   30 s; previously 6.3 deg yaw jumps at every wrap). Also: gaze_smoke's
+   morph center-cam assertion relaxed to "small" - the wander micro-life
+   dithers dead-ahead weights by design and the exact-zero check was
+   phase-luck flaky.
 4. Try the REAL stylization models (mark/james weights, not just their
    param presets - that audition already shipped, see Current state):
    on image 1.3 this needs a 1.3-FLAT-SCHEMA config (see open item 0):
