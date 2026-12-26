@@ -402,6 +402,30 @@ runs on this box at all (coding happens via third-party API). Consequences:
    pacing feels off, (d) per-character default view could pre-zoom to the
    whole body for full-body characters (today the user drags/zooms once and
    localStorage remembers it).
+3c. GAZE LAYER — SHIPPED (2026-12-26, session 3, user-requested). The RPM
+   idle clips bake a distant up-left gaze (Still at loop mid: +3.5° pitch,
+   -3.2° yaw; live error vs the home camera 16.5° — "looks at a distant point
+   above my head"). avatar/gaze.ts solves eye contact with the camera every
+   frame, additive over the mixer's bone writes (world-space conjugation,
+   no drift; holds through sway/gestures/camera pans — the eyes FOLLOW the
+   view controls). Eyes lead (clamped ±28°/±22°), head trails 35%
+   (±14°/°10°); wander + saccades + speaking glance-aways + thinking
+   look-away keep it alive; GazePanel (topbar "Gaze") gives manual resting
+   head/eye offsets, PER-CHARACTER localStorage, auto on/off; rigs probed:
+   RPM eye bones (bind-pose axis-calibrated) → eyeLook morphs + pivot
+   (arkit52) → pivot-only. Update order in ARKitGLBAvatar.update: body
+   mixer → gaze → morph writes (gaze weights max-blend like blinks) → sway
+   (+gaze pivot offsets; pitch-up = NEGATIVE X rotation). GOTCHAs fixed
+   pre-ship via the smoke test: scratch-quat ALIASING in the conjugation
+   (pq read into the same scratch later .invert()ed → 0.3° command produced
+   37.7°, divergence to the clamps — fixed with a dedicated q3) and an
+   inverted pitch sign in the Euler convention. REMAINING under 3c:
+   (a) user judgment in the browser — Matt should make eye contact now;
+   tune via the Gaze panel; (b) MORPH_RANGE_DEG=20 is a guessed eyeLook
+   weight-1.0 angle for the arkit52 fallback — tune if it over/under-shoots;
+   (c) gaze max-blends over the NIM's eyeLook outputs — watch for interplay
+   during speech; (d) saccade/wander constants at the top of gaze.ts are
+   the feel knobs.
 4. Try the REAL stylization models (mark/james weights, not just their
    param presets - that audition already shipped, see Current state):
    on image 1.3 this needs a 1.3-FLAT-SCHEMA config (see open item 0):
