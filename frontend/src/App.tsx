@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createScene, type SceneHandle } from "./three/scene";
+import { createScene, DEFAULT_VIEW, type SceneHandle, type ViewControls } from "./three/scene";
 import { createAvatar, DEFAULT_CHARACTER_GLB, type AvatarKind } from "./avatar/factory";
 import type { AvatarRenderer, FaceFrame } from "./avatar/types";
 import { sampleFrames, lerpWeights } from "./avatar/interpolation";
@@ -134,6 +134,23 @@ export default function App() {
     if (!scene) return;
     let cancelled = false;
 
+    // View framing is a per-character choice (head-only assets vs full-body
+    // RPM exports frame very differently): restore this character's saved
+    // drag/zoom, else the default head framing. Saved on drag end / wheel /
+    // recenter, debounced.
+    const viewKey = `character.view:${characterKind}:${glbUrl || ""}`;
+    let stored: ViewControls | null = null;
+    try {
+      const raw = recall(viewKey);
+      if (raw) stored = JSON.parse(raw) as ViewControls;
+    } catch { stored = null; }
+    scene.setView(stored ?? DEFAULT_VIEW);
+    let saveTimer = 0;
+    const offView = scene.onViewChange((v) => {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => remember(viewKey, JSON.stringify(v)), 300);
+    });
+
     const build = async () => {
       const old = avatarRef.current;
       let next: AvatarRenderer;
@@ -153,7 +170,11 @@ export default function App() {
       next.setScale(scaleRef.current); // carry the slider across character swaps
     };
     void build();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      offView();
+      window.clearTimeout(saveTimer);
+    };
   }, [characterKind, glbUrl]);
 
   // ---- avatar scale (slider) ----
@@ -433,7 +454,11 @@ export default function App() {
 
   return (
     <div className="app">
-      <canvas ref={canvasRef} className="viewport" />
+      <canvas
+        ref={canvasRef}
+        className="viewport"
+        title="Drag to reposition · scroll to zoom · double-click to recenter"
+      />
 
       <div className="topbar">
         <span className="pill" style={{ background: meta.color }}>{meta.label}</span>
@@ -455,6 +480,13 @@ export default function App() {
           />
           Tune
         </label>
+        <button
+          className="recenter"
+          title="Reset the view to the default head framing (double-click the viewport does the same)"
+          onClick={() => sceneRef.current?.resetView()}
+        >
+          ⌖ Recenter
+        </button>
       </div>
 
       {showHud && <div ref={hudMountRef} className="face-hud-mount" />}
