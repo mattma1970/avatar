@@ -8,6 +8,8 @@ import { AvatarSocket, defaultWsUrl } from "./net/ws";
 import { STATE_META, type AgentState } from "./state/status";
 import { createFaceHud, type FaceHud } from "./debug/hud";
 import ActorPanel, { type PanelCatalog } from "./ui/ActorPanel";
+import GazePanel from "./ui/GazePanel";
+import { DEFAULT_GAZE, type GazeConfig, type GazeMode } from "./avatar/gaze";
 import "./styles.css";
 
 // Character selection persists across reloads (judging sessions involve a
@@ -78,6 +80,35 @@ export default function App() {
   const [panelDirty, setPanelDirty] = useState(false);
   const [avatarScale, setAvatarScale] = useState(1);
   const scaleRef = useRef(1);
+  // Gaze calibration (eye contact + resting offsets), per character: rigs
+  // differ, so each character keeps its own. Loaded on character change;
+  // persisted only from the change handler (never on load).
+  const [gazeCfg, setGazeCfg] = useState<GazeConfig>({ ...DEFAULT_GAZE });
+  const gazeCfgRef = useRef(gazeCfg);
+  const gazeKeyRef = useRef("");
+  const [gazeMode, setGazeMode] = useState<GazeMode | null>(null);
+  const [showGaze, setShowGaze] = useState(false);
+
+  useEffect(() => {
+    const key = `character.gaze:${characterKind}:${glbUrl || ""}`;
+    gazeKeyRef.current = key;
+    let cfg = { ...DEFAULT_GAZE };
+    try {
+      const raw = recall(key);
+      if (raw) cfg = { ...DEFAULT_GAZE, ...JSON.parse(raw) as GazeConfig };
+    } catch { /* corrupt entry: fall back to defaults */ }
+    gazeCfgRef.current = cfg;
+    setGazeCfg(cfg);
+    avatarRef.current?.setGazeConfig?.(cfg);
+  }, [characterKind, glbUrl]);
+
+  const onGazeChange = (cfg: GazeConfig) => {
+    gazeCfgRef.current = cfg;
+    setGazeCfg(cfg);
+    avatarRef.current?.setGazeConfig?.(cfg);
+    remember(gazeKeyRef.current, JSON.stringify(cfg));
+  };
+  const onGazeReset = () => onGazeChange({ ...DEFAULT_GAZE });
   // Debug HUD (lip-sync quality judging): playhead + top weights.
   const [showHud, setShowHud] = useState(true);
   const hudRef = useRef<FaceHud | null>(null);
@@ -171,6 +202,9 @@ export default function App() {
       next.setScale(scaleRef.current); // carry the slider across character swaps
       next.setState(statusRef.current); // carry the agent-UX state (body clips)
       scene.setGround(next.groundY ?? null); // disc under full-body feet, if any
+      next.setCamera?.(scene.camera); // gaze layer: eye contact with the user
+      next.setGazeConfig?.(gazeCfgRef.current);
+      setGazeMode(next.gazeMode ?? null);
     };
     void build();
     return () => {
@@ -502,9 +536,26 @@ export default function App() {
         >
           ⌖ Recenter
         </button>
+        <label className="hud-toggle" title="Gaze calibration: eye contact with the camera + resting head/eye offsets">
+          <input
+            type="checkbox"
+            checked={showGaze}
+            onChange={(e) => setShowGaze(e.target.checked)}
+          />
+          Gaze
+        </label>
       </div>
 
       {showHud && <div ref={hudMountRef} className="face-hud-mount" />}
+
+      {showGaze && (
+        <GazePanel
+          cfg={gazeCfg}
+          mode={gazeMode}
+          onChange={onGazeChange}
+          onReset={onGazeReset}
+        />
+      )}
 
       {(transcript.length > 0 || interim) && (
         <div className="transcript" ref={transcriptRef}>

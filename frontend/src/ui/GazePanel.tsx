@@ -1,0 +1,75 @@
+/**
+ * GazePanel — compact calibration panel for the gaze layer (topbar "Gaze").
+ *
+ * Auto eye contact makes the character look at the camera (the user), with
+ * the eyes leading and the head trailing; manual sliders art-direct the
+ * resting pose on top (or alone, with auto off). Per-character persisted
+ * via the parent (App): characters/rigs differ, so should their calibration.
+ */
+
+import type { GazeConfig, GazeMode } from "../avatar/gaze";
+
+interface Props {
+  cfg: GazeConfig;
+  mode: GazeMode | null;
+  onChange: (cfg: GazeConfig) => void;
+  onReset: () => void;
+}
+
+const MODE_NOTE: Record<GazeMode, string> = {
+  bones: "eye bones + head — full tracking",
+  eyesOnly: "eye bones — eyes track, head offsets via sway",
+  morphs: "eyeLook morphs + pivot — approximated tracking",
+  pivot: "no eye rig — manual head offset only",
+};
+
+function Row({ label, value, min, max, onChange, title }: {
+  label: string; value: number; min: number; max: number;
+  onChange: (v: number) => void; title?: string;
+}) {
+  return (
+    <label className="gaze-row" title={title}>
+      <span>{label}</span>
+      <input
+        type="range" min={min} max={max} step={0.5} value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <span className="gaze-val">{value > 0 ? "+" : ""}{value.toFixed(0)}°</span>
+    </label>
+  );
+}
+
+export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
+  const set = (patch: Partial<GazeConfig>) => onChange({ ...cfg, ...patch });
+  return (
+    <div className="gaze-panel">
+      <div className="gaze-head">
+        <span>Gaze</span>
+        <button className="gaze-reset" title="Reset to defaults" onClick={onReset}>Reset</button>
+      </div>
+      <label className="gaze-row" title="Eyes find the camera wherever you drag/zoom the view; head follows a little. Micro-motion keeps it alive.">
+        <input
+          type="checkbox" checked={cfg.auto}
+          onChange={(e) => set({ auto: e.target.checked })}
+        />
+        <span>Eye contact with camera</span>
+      </label>
+      <div className="gaze-sep" />
+      <Row label="Head yaw" value={cfg.headYaw} min={-25} max={25}
+        onChange={(v) => set({ headYaw: v })}
+        title="Resting head turn (art direction; auto contact still holds on top)" />
+      <Row label="Head pitch" value={cfg.headPitch} min={-15} max={15}
+        onChange={(v) => set({ headPitch: v })}
+        title="Resting head tilt (negative = look down)" />
+      <Row label="Eye yaw" value={cfg.eyeYaw} min={-15} max={15}
+        onChange={(v) => set({ eyeYaw: v })}
+        title="Fine resting eye turn" />
+      <Row label="Eye pitch" value={cfg.eyePitch} min={-10} max={10}
+        onChange={(v) => set({ eyePitch: v })}
+        title="Fine resting eye tilt" />
+      <div className="gaze-note">
+        {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}
+      </div>
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 import type * as THREE from "three";
 import { ARKIT_SHAPES, neutralWeights } from "./arkitShapes";
+import type { GazeConfig, GazeMode } from "./gaze";
 
 /** Avatar lifecycle states driven by the agent UX (not the lip sync). */
 export type AvatarState = "idle" | "listening" | "thinking" | "speaking";
@@ -46,6 +47,13 @@ export interface AvatarRenderer {
   update(dtSeconds: number, elapsedSeconds: number): void;
   /** Release GPU resources. */
   dispose(): void;
+  /** Camera reference for the gaze layer (eye contact with the user).
+   *  Optional: implementations without a gaze layer ignore it. */
+  setCamera?(camera: THREE.Camera): void;
+  /** Gaze configuration (auto eye contact + manual resting offsets). */
+  setGazeConfig?(cfg: GazeConfig): void;
+  /** Active gaze rig support, for UI hints (null = no gaze layer). */
+  readonly gazeMode?: GazeMode | null;
 }
 
 /** Ensure a weight vector has the right length, padding/truncating safely. */

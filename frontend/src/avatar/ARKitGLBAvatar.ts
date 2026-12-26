@@ -4,6 +4,7 @@ import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { ARKIT_SHAPES, shapeIndex } from "./arkitShapes";
 import { BlinkScheduler } from "./blink";
 import { createBodyAnimator, type BodyAnimator } from "./bodyAnimation";
+import { DEFAULT_GAZE, GazeController, type GazeConfig, type GazeMode } from "./gaze";
 import { alignWeights, type AvatarRenderer, type AvatarState, type FaceFrame } from "./types";
 
 /**
@@ -29,6 +30,10 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   /** Whole-body clip layer (state crossfades + gestures), when the character
    *  ships a sibling Animations GLB. Owns bone motion; morphs are unaffected. */
   private body: BodyAnimator | null = null;
+  /** Gaze layer: eye contact with the camera + manual resting offsets. */
+  private gaze: GazeController | null = null;
+  private gazeCfg: GazeConfig = { ...DEFAULT_GAZE };
+  private camera: THREE.Camera | null = null;
   // Framing facts for the ground-disc placement of full-body characters:
   // model-space eye line, framing scale, and whole-scene lowest point (null
   // for head-only assets whose body doesn't extend below the head region).
@@ -150,6 +155,28 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     // Whole-body animation (handoff 3b): sibling Animations GLB with skeletal
     // clips on the same bone names. Failures only log — the head must render.
     this.body = await createBodyAnimator(this.url, gltf.scene);
+
+    // Gaze layer (constructed BEFORE the first mixer update: bind-pose axis
+    // calibration). Rig support is probed: RPM eye bones win; head-only
+    // assets fall back to the ARKit eyeLook morphs + the sway pivot.
+    const shapes = new Set<string>();
+    for (const t of this.targets) for (const s of t.map.keys()) shapes.add(s);
+    this.gaze = new GazeController(gltf.scene, shapes);
+    this.gaze.setConfig(this.gazeCfg);
+    this.gaze.setEyeAnchor(this.pivot);
+    if (this.camera) this.gaze.setCamera(this.camera);
+  }
+
+  get gazeMode(): GazeMode | null { return this.gaze?.mode ?? null; }
+
+  setCamera(camera: THREE.Camera): void {
+    this.camera = camera;
+    this.gaze?.setCamera(camera);
+  }
+
+  setGazeConfig(cfg: GazeConfig): void {
+    this.gazeCfg = { ...cfg };
+    this.gaze?.setConfig(this.gazeCfg);
   }
 
   applyFrame(frame: FaceFrame | null): void {
@@ -193,6 +220,17 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     // Procedural blink overrides/adds to eyelid weights.
     const blinkW = this.blink.update(dt);
 
+    // 1. Body clips write bone locals (absolute, per frame).
+    this.body?.update(dt);
+
+    // 2. Gaze solves ON TOP of the fresh clip values (additive, world-space):
+    //    eye contact with the camera + manual resting offsets. In morph
+    //    fallback mode it instead computes eyeLook weights + pivot offsets.
+    this.gaze?.update(dt, elapsed, this.state);
+
+    // 3. Morph writes. Gaze weights blend like blinks (max): head-only rigs
+    //    drive eye contact through the ARKit eyeLook shapes; on rigged
+    //    characters morphWeight is always 0 (bones carry the gaze).
     for (const { mesh, map } of this.targets) {
       const influences = (mesh as THREE.Mesh).morphTargetInfluences;
       if (!influences) continue;
@@ -201,6 +239,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
         if (shape === "eyeBlinkLeft" || shape === "eyeBlinkRight") {
           w = Math.max(w, blinkW * 0.95);
         }
+        if (this.gaze) w = Math.max(w, this.gaze.morphWeight(shape));
         influences[idx] = w;
       }
     }
@@ -217,7 +256,13 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     rot.rotation.x = Math.sin(elapsed * 0.63 + 1.3) * amp * 0.5;
     rot.rotation.z = this.state === "listening" ? Math.sin(elapsed * 0.3) * 0.02 * bodyFactor : 0;
 
-    this.body?.update(dt);
+    // Gaze pivot offsets (morph/pivot rigs without a head bone): yaw around
+    // +Y turns +Z toward +X; pitch-up is a NEGATIVE X rotation.
+    const piv = this.gaze?.pivotOffsets;
+    if (piv) {
+      rot.rotation.y += piv.yaw;
+      rot.rotation.x -= piv.pitch;
+    }
   }
 
   dispose(): void {

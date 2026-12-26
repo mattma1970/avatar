@@ -407,3 +407,49 @@ body {
   0%, 100% { box-shadow: 0 0 0 0 #ef444488; }
   50% { box-shadow: 0 0 0 8px #ef444400; }
 }
+
+/* GazePanel — compact calibration panel (topbar "Gaze" toggle). */
+.gaze-panel {
+  position: absolute;
+  top: 52px;
+  right: 12px;
+  width: 230px;
+  background: #14161ae6;
+  border: 1px solid #ffffff1a;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #d1d5db;
+  z-index: 20;
+}
+.gaze-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
+  color: #e5e7eb;
+  margin-bottom: 6px;
+}
+.gaze-reset {
+  font-size: 11px;
+  color: #9ca3af;
+  background: #ffffff14;
+  border: none;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.gaze-reset:hover { color: #e5e7eb; background: #ffffff26; }
+.gaze-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0;
+  user-select: none;
+}
+.gaze-row span:first-child { width: 64px; }
+.gaze-row input[type="range"] { flex: 1; }
+.gaze-row input[type="checkbox"] { margin-right: 4px; }
+.gaze-val { width: 34px; text-align: right; color: #9ca3af; font-variant-numeric: tabular-nums; }
+.gaze-sep { border-top: 1px solid #ffffff14; margin: 8px 0; }
+.gaze-note { margin-top: 8px; color: #6b7280; font-size: 11px; line-height: 1.4; }
