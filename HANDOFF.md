@@ -5,15 +5,25 @@ compose up WITHOUT A2F_3D_MODEL_NAME recreates the containers with an EMPTY
 model name and init dies on `_stylization_config.yaml` — always pass
 A2F_3D_MODEL_NAME=claire; engines are cached in the named volume so init is
 fast), committed the session-2 straggler (viewport drag/zoom view controls,
-built+verified live), and SHIPPED whole-body RPM animations (open item 3b):
+built+verified live), SHIPPED whole-body RPM animations (open item 3b):
 state-driven clip crossfades + occasional gestures via THREE.AnimationMixer,
 ground disc follows full-body feet, agent state finally wired to
 avatar.setState, Draco decoder vendored (RPM anim GLBs declare it REQUIRED
 even with zero meshes — a bare GLTFLoader throws; this WOULD have broken the
-browser). All committed (HEAD 38c412c), images rebuilt, live on :8080.
-Headless smoke test verifies the layer against the real Matt anim GLB:
-frontend/.smoke/body_smoke.mjs (node, esbuild bundle; regen command in
-.gitignore comment). NOT yet judged in a browser by the user.
+browser). THEN SHIPPED A GAZE LAYER (user report: "character looks at a
+distant point above my head"): measured the Still clip's baked gaze (16.5°
+off camera at live loop positions), built avatar/gaze.ts — eyes lead to the
+camera (clamped ±28° yaw /±22° pitch), head trails 35%, wander/saccades/
+glance-aways for life, steady look-away while thinking, manual resting
+head/eye offsets (GazePanel topbar toggle, per-character localStorage,
+auto on/off), eyeLook-morph + sway-pivot fallback for head-only assets.
+Two bugs caught headlessly BEFORE shipping: scratch-quaternion aliasing in
+the conjugation (0.3° command → 37.7° rotation, divergence to the clamps)
+and an inverted pitch sign in the Euler convention. All committed (HEAD
+4240562), images rebuilt, live on :8080. Headless smoke tests verify both
+layers against the real Matt rig + clips: frontend/.smoke/body_smoke.mjs +
+gaze_smoke.mjs (node + esbuild bundles; regen via .gitignore comment).
+NOT yet judged in a browser by the user.
 Session 2 delivered, in order: RPM character support (multi-morph-mesh
 driving + head framing, Matt + AfroMale), Kokoro voice selector (28 packs),
 A2F expressiveness (actor presets + tuning panel + saved custom actors),
