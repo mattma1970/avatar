@@ -1,5 +1,19 @@
 # HANDOFF NOTES - next agent (opencode + third-party coding model)
-Date: 2026-12-24 (session 2, end-of-day state). Supersedes earlier drafts.
+Date: 2026-12-26 (session 3, mid-session update). Supersedes the 2026-12-24 draft.
+Session 3 so far: restored the full stack after a machine shutdown (NIM gotcha:
+compose up WITHOUT A2F_3D_MODEL_NAME recreates the containers with an EMPTY
+model name and init dies on `_stylization_config.yaml` — always pass
+A2F_3D_MODEL_NAME=claire; engines are cached in the named volume so init is
+fast), committed the session-2 straggler (viewport drag/zoom view controls,
+built+verified live), and SHIPPED whole-body RPM animations (open item 3b):
+state-driven clip crossfades + occasional gestures via THREE.AnimationMixer,
+ground disc follows full-body feet, agent state finally wired to
+avatar.setState, Draco decoder vendored (RPM anim GLBs declare it REQUIRED
+even with zero meshes — a bare GLTFLoader throws; this WOULD have broken the
+browser). All committed (HEAD 38c412c), images rebuilt, live on :8080.
+Headless smoke test verifies the layer against the real Matt anim GLB:
+frontend/.smoke/body_smoke.mjs (node, esbuild bundle; regen command in
+.gitignore comment). NOT yet judged in a browser by the user.
 Session 2 delivered, in order: RPM character support (multi-morph-mesh
 driving + head framing, Matt + AfroMale), Kokoro voice selector (28 packs),
 A2F expressiveness (actor presets + tuning panel + saved custom actors),
@@ -355,17 +369,29 @@ runs on this box at all (coding happens via third-party API). Consequences:
 3. Judge MATT in the browser (http://localhost:8080, HUD on; first load:
    pick ARKit GLB + /characters/Matt/Matt.glb - localStorage remembers it).
    Then A/B visually against arkit52.glb with the standard sentence.
-3b. WHOLE-BODY ANIMATIONS (user-requested, next frontend feature): drive
-   the RPM *Animations.glb clips via THREE.AnimationMixer - state-driven
-   (idle/listening/thinking/speaking -> clip crossfades, occasional
-   one-shot gestures). Files already scanned: Matt has Still/Distracted/
-   Texting/Swipe/ArmStretch/NeckStretch (+mixamo Layer0); AfroMale has
-   Still/HeadNod/DwarfIdle/Sitting/SitToStand/StandToSit/NailIdle/
-   StillMirror (249-channel full-body clips, same Armature as the
-   character GLBs - bind by bone name). Key detail: clips animate the
-   head bone too -> dial down ARKitGLBAvatar's procedural pivot sway when
-   a body animation is active (morphs/blinks unaffected - blendshapes
-   live on meshes, not bones). Per-character clip-name mappings needed.
+3b. WHOLE-BODY ANIMATIONS — SHIPPED (2026-12-26, session 3). frontend/src/
+   avatar/bodyAnimation.ts: per-character clip catalog (Matt + AfroMale;
+   convention fallback <name>Animations.glb for dropped RPM exports, roles
+   inferred from clip names), tracks rebound onto the character rig by bone
+   name (unbindable *_end helper tracks dropped — Matt exact 1836/2241),
+   state machine idle/listening/speaking=Still, thinking=Distracted (Matt) /
+   NailIdle (AfroMale), 0.4 s crossfades, one-shot gestures after 15-35 s of
+   idle/listening (ArmStretch/NeckStretch/Swipe/Texting; HeadNod/ArmStretch/
+   DwarfIdle), 10 s cap, instant interrupt on speak/think. Procedural sway
+   x0.3 when body clips own the Head bone. Agent state now actually reaches
+   the avatar (App pushes setStatus -> avatar.setState — the seam existed
+   but was NEVER called before). Ground disc follows full-body feet
+   (scene.setGround + ARKitGLBAvatar.groundY; head-only assets unchanged).
+   Draco: decoder vendored to frontend/public/draco/ (RPM anim GLBs declare
+   KHR_draco REQUIRED even with zero meshes — bare GLTFLoader throws; both
+   loaders now carry DRACOLoader). REMAINING under 3b: (a) user judgment in
+   the browser (pick Matt, watch states + a gesture; zoom out — feet land
+   on the disc now), (b) AfroMale Sitting/SitToStand/StandToSit need a
+   sit/stand UX toggle (deliberately unwired — pose-change clips), (c) idle
+   gesture frequency/cap are constants (GESTURE_GAP/GESTURE_CAP) if the
+   pacing feels off, (d) per-character default view could pre-zoom to the
+   whole body for full-body characters (today the user drags/zooms once and
+   localStorage remembers it).
 4. Try the REAL stylization models (mark/james weights, not just their
    param presets - that audition already shipped, see Current state):
    on image 1.3 this needs a 1.3-FLAT-SCHEMA config (see open item 0):
@@ -459,10 +485,26 @@ already handles sparse frame arrival).
    face_source should be audio2face-3d-nim (repo .env pins it); if the NIM
    containers are down: `cd ~/a2f-samples/quick-start && NGC_API_KEY exported
    && A2F_3D_MODEL_NAME=claire docker compose up -d` (init needs the chmod
-   777 on a2f-3d-init-data, already applied).
+   777 on a2f-3d-init-data, already applied). GOTCHA (session 3): compose up
+   WITHOUT A2F_3D_MODEL_NAME recreates the NIM containers with an EMPTY
+   model name and init dies hunting `_stylization_config.yaml` — always pass
+   A2F_3D_MODEL_NAME (claire = the serving state every dump baseline was
+   recorded against; it actually serves james_v2.3, see open item 0).
 3. Judge quality in the browser (http://localhost:8080, HUD on) with the
    standard sentence; dumps land in ./dumps automatically - use
-   scripts/face_report.py on any pair for numbers.
+   scripts/face_report.py on any pair for numbers. For the body layer: pick
+   Matt, watch idle -> thinking (Distracted) -> speaking crossfades, wait
+   15-35 s for a gesture, zoom out (feet land on the ground disc now).
 4. Immediate queue: (a) judge Matt (user's RPM avatar) vs arkit52.glb
-   visually, (b) then mark/james NIM stylizations (restarts the NIM), (c)
-   then Level 2 streaming (design in Roadmap below).
+   visually, now WITH body animation + view controls in play, (b) then
+   mark/james NIM stylizations (restarts the NIM), (c) then Level 2
+   streaming (design in Roadmap below), (d) 3b remains: sit/stand UX toggle
+   for AfroMale, gesture pacing tuning. USER NOTE (2026-12-26): a new
+   character drop appeared — frontend/public/characters/ToonGirl/ (raw
+   blend/fbx/glb/obj + textures, ~350 MB) and a copy at
+   public/characters/toongirl.glb (90 MB, untracked, user-added, NOT in the
+   image: a frontend rebuild is needed to serve it). SCANNED (session 3):
+   custom 470-joint rig, 11 meshes, ZERO morph targets, zero animations ->
+   it CANNOT lip-sync on this pipeline (the face layer is ARKit-morph-based)
+   and has no RPM clips. To use it the user needs ARKit-52 shape keys
+   authored (the .blend source is in the drop) — or accept a static face.
