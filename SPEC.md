@@ -109,6 +109,22 @@ target.
 | **Face source** | A2F-3D NIM (gRPC); phoneme fallback | same + a degraded-mode policy for scale-out |
 | **Deployment** | localhost, single session, `.env`-pinned | single-tenant or multi-tenant — deliberately open; session-scoped state + per-deployment persona/KB are the multi-tenant seeds, nothing forecloses either |
 
+**Brain tool-calling support — verified 2026-12-26** (LFM2-8B-A1B Q4_K_M via
+llama.cpp `--jinja`): the model implements the OpenAI tool-call schema end
+to end. Native function calling is a trained capability (Liquid AI docs);
+the chat template translates OpenAI `tools` JSON ↔ the model's Pythonic
+`<|tool_call_*>` token format. Live-verified on our stack: proper
+`finish_reason: tool_calls` with clean JSON arguments; streaming deltas
+follow the standard fragmented-arguments format (accumulate by `index`);
+the tool-result round trip (`role: "tool"` + `tool_call_id`) produces a
+natural final answer. Two limitations, both fine for the thin-loop plan:
+**no parallel calls per turn** (one call per turn — design the loop
+sequential, ~4-iteration bound) and **`tool_choice` forcing is not
+enforced** (never depend on `required`). Official guidance: pass tools in
+the `tools` field only — never paste schemas into the system prompt.
+Upgrade path in the same VRAM slot: LFM2.5-8B-A1B (128K context, faster
+tool calling) via `LLM_HF_REPO`.
+
 ## 4. Non-functional requirements
 
 **Latency budget (local deployment, MVP).** STT-final → first sentence
