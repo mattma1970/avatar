@@ -55,6 +55,7 @@ export default function App() {
   const uttRef = useRef<string | null>(null); // current utterance; stale ones are dropped
 
   const [status, setStatus] = useState<AgentState>("idle");
+  const statusRef = useRef<AgentState>("idle");
   const [connected, setConnected] = useState(false);
   const [ttfaMs, setTtfaMs] = useState<number | null>(null);
   const [text, setText] = useState("");
@@ -168,6 +169,8 @@ export default function App() {
       avatarRef.current = next;
       scene.scene.add(next.object3D);
       next.setScale(scaleRef.current); // carry the slider across character swaps
+      next.setState(statusRef.current); // carry the agent-UX state (body clips)
+      scene.setGround(next.groundY ?? null); // disc under full-body feet, if any
     };
     void build();
     return () => {
@@ -180,8 +183,20 @@ export default function App() {
   // ---- avatar scale (slider) ----
   useEffect(() => {
     scaleRef.current = avatarScale;
-    avatarRef.current?.setScale(avatarScale);
+    const avatar = avatarRef.current;
+    avatar?.setScale(avatarScale);
+    // Feet move with the eye-anchored scale — keep the ground disc under them.
+    sceneRef.current?.setGround(avatar?.groundY ?? null);
   }, [avatarScale]);
+
+  // ---- agent-UX state -> avatar -------------------------------------------
+  // Drives the whole-body clip layer (idle/thinking crossfades, gesture
+  // suppression while speaking) and the procedural sway amplitude. Without
+  // this the avatar never leaves its "idle" stance.
+  useEffect(() => {
+    statusRef.current = status;
+    avatarRef.current?.setState(status);
+  }, [status]);
 
   // ---- debug HUD mount (direct DOM, no per-frame React renders) ----
   useEffect(() => {

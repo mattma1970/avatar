@@ -36,6 +36,9 @@ export interface SceneHandle {
   resetView: () => void;
   /** Fires on drag end / wheel / reset (NOT on setView — restoring is silent). */
   onViewChange: (cb: (v: ViewControls) => void) => () => void;
+  /** Move the ground disc under a full-body character's feet (world y +
+   *  radius scale), or pass null to restore the default position. */
+  setGround: (g: { y: number; scale: number } | null) => void;
 }
 
 const PAN_LIMIT = 6; // metres of camera travel — enough to pan a full body into view
@@ -199,6 +202,14 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     return () => { viewListeners.delete(cb); };
   };
 
+  // Full-body characters are framed on the head, so their feet land well
+  // below the disc's default height; the avatar reports where its feet are
+  // (ARKitGLBAvatar.groundY) and the app parks the disc under them.
+  const setGround = (g: { y: number; scale: number } | null) => {
+    ground.position.y = g ? g.y : 0;
+    ground.scale.setScalar(g ? Math.max(g.scale, 0.2) : 1);
+  };
+
   const clock = new THREE.Clock();
   let raf = 0;
   let running = false;
@@ -235,5 +246,5 @@ export function createScene(canvas: HTMLCanvasElement): SceneHandle {
     renderer.dispose();
   };
 
-  return { scene, camera, renderer, start, stop, dispose, setView, getView, resetView, onViewChange };
+  return { scene, camera, renderer, start, stop, dispose, setView, getView, resetView, onViewChange, setGround };
 }

@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { ARKIT_SHAPES, shapeIndex } from "./arkitShapes";
 import { BlinkScheduler } from "./blink";
+import { createBodyAnimator, type BodyAnimator } from "./bodyAnimation";
 import { alignWeights, type AvatarRenderer, type AvatarState, type FaceFrame } from "./types";
 
 /**
@@ -24,6 +26,15 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   private target: number[];
   private state: AvatarState = "idle";
   private blink = new BlinkScheduler();
+  /** Whole-body clip layer (state crossfades + gestures), when the character
+   *  ships a sibling Animations GLB. Owns bone motion; morphs are unaffected. */
+  private body: BodyAnimator | null = null;
+  // Framing facts for the ground-disc placement of full-body characters:
+  // model-space eye line, framing scale, and whole-scene lowest point (null
+  // for head-only assets whose body doesn't extend below the head region).
+  private eyeY = 0;
+  private frameScale = 1;
+  private bodyMinY: number | null = null;
 
   constructor(private url: string) {
     this.current = new Array(ARKIT_SHAPES.length).fill(0);
@@ -31,8 +42,14 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   }
 
   async load(): Promise<void> {
+    // Draco decoder for compressed GLBs (RPM exports commonly declare it);
+    // served locally from /draco/ — no CDN dependency.
+    const draco = new DRACOLoader();
+    draco.setDecoderPath("/draco/");
     const loader = new GLTFLoader();
+    loader.setDRACOLoader(draco);
     const gltf = await loader.loadAsync(this.url);
+    draco.dispose(); // decoder workers (if any spun up) are done
 
     // Collect EVERY mesh that carries morph targets. Assets like Ready
     // Player Me put the ARKit shapes on several meshes (head, teeth, eyes,
@@ -111,6 +128,14 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     const center = box.getCenter(new THREE.Vector3());
     const s = TARGET_HEIGHT / Math.max(size.y, 1e-6);
     const eyeY = box.min.y + size.y * EYE_FRACTION;
+    this.eyeY = eyeY; // framing facts, model space (for groundY below)
+    this.frameScale = s;
+
+    // Whole-scene bounds, same MODEL space as the head box (gltf.scene has
+    // no parent yet). If the body extends well below the head region this is
+    // a full-body character: remember the lowest point for ground placement.
+    const all = new THREE.Box3().setFromObject(gltf.scene);
+    this.bodyMinY = all.min.y < box.min.y - 0.3 ? all.min.y : null;
 
     const holder = new THREE.Group();
     holder.add(gltf.scene);
@@ -121,6 +146,10 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     this.pivot.position.set(0, 1.47, 0);
     this.pivot.add(holder);
     this.object3D.add(this.pivot);
+
+    // Whole-body animation (handoff 3b): sibling Animations GLB with skeletal
+    // clips on the same bone names. Failures only log — the head must render.
+    this.body = await createBodyAnimator(this.url, gltf.scene);
   }
 
   applyFrame(frame: FaceFrame | null): void {
@@ -129,6 +158,21 @@ export class ARKitGLBAvatar implements AvatarRenderer {
 
   setState(state: AvatarState): void {
     this.state = state;
+    this.body?.setState(state);
+  }
+
+  /** Where the scene's ground disc belongs under this character (world
+   *  units, current framing AND UI scale), or null to keep the default.
+   *  Full-body characters are framed on the head, so their feet land well
+   *  below the default disc; the disc follows them so zoomed-out views
+   *  (view controls) read as standing, not sinking. */
+  get groundY(): { y: number; scale: number } | null {
+    if (this.bodyMinY === null || !this.pivot) return null;
+    const ps = this.pivot.scale.y;
+    return {
+      y: 1.47 + ps * this.frameScale * (this.bodyMinY - this.eyeY),
+      scale: ps * this.frameScale,
+    };
   }
 
   setScale(scale: number): void {
@@ -164,14 +208,20 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     // Idle head motion — amplitude varies by state. A perfectly still realistic
     // head reads as unsettling, so this is mandatory, not decoration.
     // Rotates the pivot (head centre), not the world origin.
+    // When body clips are active they animate the Head bone themselves —
+    // dial the procedural sway down to a whisper or the two would fight.
     const rot = this.pivot ?? this.object3D;
-    const amp = this.state === "speaking" ? 0.03 : this.state === "listening" ? 0.018 : 0.01;
+    const bodyFactor = this.body?.active ? 0.3 : 1;
+    const amp = (this.state === "speaking" ? 0.03 : this.state === "listening" ? 0.018 : 0.01) * bodyFactor;
     rot.rotation.y = Math.sin(elapsed * 0.4) * amp;
     rot.rotation.x = Math.sin(elapsed * 0.63 + 1.3) * amp * 0.5;
-    rot.rotation.z = this.state === "listening" ? Math.sin(elapsed * 0.3) * 0.02 : 0;
+    rot.rotation.z = this.state === "listening" ? Math.sin(elapsed * 0.3) * 0.02 * bodyFactor : 0;
+
+    this.body?.update(dt);
   }
 
   dispose(): void {
+    this.body?.dispose();
     this.object3D.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();

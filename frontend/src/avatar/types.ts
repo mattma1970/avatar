@@ -36,6 +36,12 @@ export interface AvatarRenderer {
    * out of the camera's frame.
    */
   setScale(scale: number): void;
+  /**
+   * Where the scene's ground disc belongs under this character right now
+   * (world y + a radius scale), or null/undefined to keep the scene default.
+   * Only full-body implementations provide it; re-read after setScale().
+   */
+  readonly groundY?: { y: number; scale: number } | null;
   /** Per-frame integration: smoothing, blinks, idle motion. Call from rAF. */
   update(dtSeconds: number, elapsedSeconds: number): void;
   /** Release GPU resources. */
