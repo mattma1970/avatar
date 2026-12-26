@@ -145,6 +145,13 @@ const STATE_FADE = 0.4;       // seconds for state-clip crossfades
 const GESTURE_FADE = 0.35;    // seconds to fade into a gesture
 const GESTURE_CAP = 10;       // seconds max a one-shot gesture may run
 const GESTURE_GAP = [15, 35]; // seconds in idle/listening before a gesture
+// Seamless looping: RPM clips are NOT authored to wrap cleanly (Matt's
+// "Still": its first keyframe is a ~6° pose spike vs its end pose — a hard
+// LoopRepeat snaps the head for 1-2 frames every 6.03 s, painfully visible
+// once the gaze layer holds a steady baseline). Each looping clip gets a
+// TWIN (a clone); near the loop end the outgoing twin fades out while the
+// incoming twin fades in from t=0, blending the discontinuity away.
+const LOOP_XFADE = 0.25;      // seconds of twin crossfade at the wrap
 
 /**
  * Plays body clips on a character root. Owns the mixer, the state->clip
@@ -163,6 +170,13 @@ export class BodyAnimator {
   private gestureCap = 0;
   private nextGestureIn = BodyAnimator.gapDelay();
   private state: AvatarState = "idle";
+  // Seamless-loop bookkeeping (see LOOP_XFADE): twin clones per looping
+  // clip, which twin is up, and every live action of the current state clip
+  // (up to two during a wrap blend — ALL must fade on a switch).
+  private loopTwins = new Map<THREE.AnimationClip, THREE.AnimationClip>();
+  private loopPhase = new Map<THREE.AnimationClip, 0 | 1>();
+  private loopActions = new Set<THREE.AnimationAction>();
+  private currentLoopClip: THREE.AnimationClip | null = null;
 
   constructor(root: THREE.Object3D, clips: THREE.AnimationClip[], mapping: BodyClipMapping) {
     this.mixer = new THREE.AnimationMixer(root);
@@ -181,9 +195,7 @@ export class BodyAnimator {
     });
 
     // Gentle settle from the export T-pose into the idle loop.
-    const first = this.actionFor(this.idleClip, true);
-    first.reset().play().fadeIn(0.6);
-    this.current = first;
+    this.playState(0.6);
   }
 
   get active(): boolean { return !!this.idleClip; }
@@ -199,6 +211,23 @@ export class BodyAnimator {
 
   update(dt: number): void {
     this.mixer.update(dt);
+    // Seamless loop wrap: shortly before the current twin hits the clip end,
+    // hand off to the other twin (fresh from t=0) over LOOP_XFADE — the
+    // clip's end->start discontinuity blends through instead of snapping.
+    if (!this.gesture && this.currentLoopClip && this.current
+        && this.loopActions.has(this.current)) {
+      const clip = this.currentLoopClip;
+      const xfade = Math.min(LOOP_XFADE, clip.duration / 4);
+      if (this.current.time >= clip.duration - xfade) {
+        const phase = ((this.loopPhase.get(clip) ?? 0) ^ 1) as 0 | 1;
+        this.loopPhase.set(clip, phase);
+        const next = this.actionFor(this.twin(clip, phase), true);
+        next.reset().play().fadeIn(xfade);
+        this.current.fadeOut(xfade);
+        this.loopActions.add(next);
+        this.current = next;
+      }
+    }
     if (this.gesture) {
       this.gestureT += dt;
       // Finished (LoopOnce + clampWhenFinished pauses the action) or capped.
@@ -233,13 +262,26 @@ export class BodyAnimator {
     return a;
   }
 
+  /** The twin pool: phase 0 plays the original clip, phase 1 its clone. */
+  private twin(clip: THREE.AnimationClip, phase: 0 | 1): THREE.AnimationClip {
+    if (!this.loopTwins.has(clip)) this.loopTwins.set(clip, clip.clone());
+    return phase === 0 ? clip : this.loopTwins.get(clip)!;
+  }
+
   private playState(fade: number): void {
     const clip = this.state === "thinking" ? this.thinkingClip : this.idleClip;
     if (!clip) return;
-    const next = this.actionFor(clip, true);
-    if (next === this.current) return;
+    const phase = this.loopPhase.get(clip) ?? 0;
+    const next = this.actionFor(this.twin(clip, phase), true);
+    if (this.currentLoopClip === clip && next === this.current) return;
+    // Retire EVERYTHING live from the previous state (a wrap blend keeps a
+    // second twin alive that must not outlive the switch).
+    for (const act of this.loopActions) act.fadeOut(fade);
+    this.loopActions.clear();
+    this.current?.fadeOut(fade); // the outgoing gesture or stray twin
+    this.currentLoopClip = clip;
     next.reset().play().fadeIn(fade);
-    this.current?.fadeOut(fade);
+    this.loopActions.add(next);
     this.current = next;
   }
 
@@ -250,6 +292,9 @@ export class BodyAnimator {
     this.gestureT = 0;
     this.gestureCap = Math.min(clip.duration, GESTURE_CAP) + 0.3;
     this.nextGestureIn = BodyAnimator.gapDelay(); // for after it ends
+    for (const act of this.loopActions) act.fadeOut(GESTURE_FADE);
+    this.loopActions.clear();
+    this.currentLoopClip = null;
     a.reset().play().fadeIn(GESTURE_FADE);
     this.current?.fadeOut(GESTURE_FADE);
     this.current = a;
@@ -257,7 +302,6 @@ export class BodyAnimator {
 
   private endGesture(fade: number): void {
     this.gesture = null;
-    this.current?.fadeOut(fade);
     this.playState(fade);
   }
 }
