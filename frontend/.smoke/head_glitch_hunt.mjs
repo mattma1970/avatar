@@ -2,7 +2,7 @@
  * AVA-22 review bug hunt: "right at the end of the return to idle, a few
  * frames where the head glitches."
  *
- * Reproduces the FULL head pipeline headlessly: real Matt rig hierarchy
+ * Reproduces the FULL head pipeline headlessly: real character rig hierarchy
  * (bind pose from the GLB JSON) + real clips through the (bridged)
  * BodyAnimator + the real GazeController with the app's home camera —
  * the same update order as ARKitGLBAvatar.update (mixer -> gaze).
@@ -19,12 +19,27 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { BodyAnimator, rebindClips } from "./bodyAnimation.bundle.mjs";
 import { GazeController } from "./gaze.bundle.mjs";
 
-const GESTURE = "NeckStretch";
+const GESTURE = process.argv[2] ?? "NeckStretch";
+
+// --- per-character fixtures (the reported glitch is AfroMale's DwarfIdle) ---
+const CHARS = {
+  matt: {
+    char: "public/characters/Matt/Matt.glb",
+    anim: "public/characters/Matt/MattAnimations.glb",
+    idle: "Still", thinking: "Distracted",
+  },
+  afromale: {
+    char: "public/characters/AfroMale/AfroMale.glb",
+    anim: "public/characters/AfroMale/AfroMaleAnimationsv3.glb",
+    idle: "Still", thinking: "NailIdle",
+  },
+};
+const CH = CHARS[process.argv[4] ?? "matt"];
 
 // --- real rig (gaze_smoke.mjs pattern) ----------------------------------------
 const charJson = JSON.parse(
-  readFileSync("public/characters/Matt/Matt.glb").slice(20, 20 + (() => {
-    const b = readFileSync("public/characters/Matt/Matt.glb"); return b.readUInt32LE(12);
+  readFileSync(CH.char).slice(20, 20 + (() => {
+    const b = readFileSync(CH.char); return b.readUInt32LE(12);
   })()).toString("utf8"));
 const nodes = charJson.nodes;
 const built = new Map();
@@ -49,16 +64,24 @@ const head = byName.get("Head");
 const loader = new GLTFLoader();
 loader.setDRACOLoader({ preload() {}, decodeGeometry: async (b, cb) => cb({}) });
 const clips = await new Promise((res, rej) =>
-  loader.parse(readFileSync("public/characters/Matt/MattAnimations.glb").buffer, "",
+  loader.parse(readFileSync(CH.anim).buffer, "",
     (g) => res(g.animations), rej));
 const { clips: rebound } = rebindClips(clips, root);
 const animator = new BodyAnimator(root, rebound, {
-  animUrl: "x", idle: "Still", thinking: "Distracted", gestures: [GESTURE],
+  animUrl: "x", idle: CH.idle, thinking: CH.thinking, gestures: [GESTURE],
 });
 
-// --- gaze: camera at the app's home pose, rig lifted to the app's eye line --
+// --- gaze: camera per the app's poses (argv: "home" | "far" | "left" | "right" | "high") --
+const CAM = process.argv[3] ?? "home";
+const CAM_POSES = {
+  home: [0, 1.5, 1.05],      // scene.ts HOME_POS
+  far: [0, 1.3, 2.8],        // zoomed out (full-body viewing)
+  left: [-1.4, 1.4, 2.2],    // panned left
+  right: [1.4, 1.4, 2.2],    // panned right
+  high: [0, 1.9, 2.6],       // zoomed out + up
+};
 const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50);
-camera.position.set(0, 1.5, 1.05); // scene.ts HOME_POS
+camera.position.fromArray(CAM_POSES[CAM] ?? CAM_POSES.home);
 root.position.y += (1.47 - 1.71);
 const gaze = new GazeController(root, []);
 gaze.setCamera(camera);
@@ -116,7 +139,7 @@ for (let i = 0; i < 1.5 * 60; i++) stepFrame(); // warm-up idle + gaze settle
 // pristine bind pose of the head (the rig's GLB node rotation, pre-animation)
 const bindHeadQ = head.quaternion.clone();
 // head quaternion sources for the boundary comparison
-const clipStill = rebound.find((c) => c.name === "Still");
+const clipStill = rebound.find((c) => c.name === CH.idle);
 const bridged = animator.gestureClips[0];
 const headTrackOf = (clip) => clip.tracks.find((t) => t.name.endsWith("Head.quaternion"));
 const sampleHead = (clip, t) => {
@@ -131,12 +154,13 @@ const stillHeadAt = (t) => sampleHead(clipStill, t);
 const clipRawNeck = rebound.find((c) => c.name === GESTURE);
 
 animator.startGesture();
-for (let i = 0; i < 8 * 60; i++) stepFrame(); // gesture (3.2s) + return + settle + idle
+const traceLen = Math.ceil((animator.gestureClips[0].duration + 6) * 60);
+for (let i = 0; i < traceLen; i++) stepFrame(); // gesture + return + settle + idle
 
 // --- mechanism identification: what is the mixer actually writing? -----------
 console.log("\nboundary pose forensics (angle of the actual written head vs candidates, deg):");
 const endI = frames.map((f) => f.gesture).lastIndexOf(true);
-for (let i = endI + 1; i <= endI + 8; i++) {
+for (let i = endI + 1; i <= Math.min(endI + 8, frames.length - 1); i++) {
   const f = frames[i];
   const idleTwin = stillHeadAt(f.innT);
   const w = f.innW;
@@ -151,16 +175,19 @@ function outWTotal(f) { return f.outW >= 0 ? f.outW : 1; }
 // --- analysis --------------------------------------------------------------------
 const endIdx = frames.map((f) => f.gesture).lastIndexOf(true);
 const settleEndIdx = frames.map((f) => f.settle).lastIndexOf(true);
-console.log(`gesture ends at frame ${endIdx} (t=${frames[endIdx].t.toFixed(2)}s); settle ends at frame ${settleEndIdx}`);
+console.log(`[cam=${CAM}] gesture ends at frame ${endIdx} (t=${frames[endIdx].t.toFixed(2)}s); settle ends at frame ${settleEndIdx}`);
 
 // print the trace around the return's end: last 1.0s of clip + settle + 0.5s
 const from = Math.max(0, endIdx - 60), to = Math.min(frames.length - 1, settleEndIdx + 30);
 let maxHead = 0, maxHeadAt = -1;
+let maxHeadWorld = 0, maxHeadWorldAt = -1;
 for (let i = from; i <= to; i++) {
   const f = frames[i];
   if (f.headLocalDeg > maxHead) { maxHead = f.headLocalDeg; maxHeadAt = i; }
+  if (f.headWorldDeg > maxHeadWorld) { maxHeadWorld = f.headWorldDeg; maxHeadWorldAt = i; }
 }
 console.log(`max head local motion in the return window: ${maxHead.toFixed(2)} deg/frame at frame ${maxHeadAt} (t=${frames[maxHeadAt]?.t.toFixed(2)}s)`);
+console.log(`max head WORLD motion in the return window: ${maxHeadWorld.toFixed(2)} deg/frame at frame ${maxHeadWorldAt} (t=${frames[maxHeadWorldAt]?.t.toFixed(2)}s)`);
 console.log("\nper-frame around the boundary: observed | mixer | gaze writes (deg/frame) + eye angles + saccade state");
 for (let i = from; i <= to; i++) {
   const f = frames[i];
@@ -168,17 +195,26 @@ for (let i = from; i <= to; i++) {
   console.log(`  f${i} t=${f.t.toFixed(3)} ${f.gesture ? "G" : "."}${f.settle ? "S" : "."} | obs ${f.headLocalDeg.toFixed(2).padStart(5)} | mix ${f.mixerHead.toFixed(2).padStart(5)} | gaze ${f.gazeHead.toFixed(2).padStart(5)} | eyeYaw ${f.eyeYaw.toFixed(1).padStart(6)} eyePitch ${f.eyePitch.toFixed(1).padStart(6)} | innW ${f.innW.toFixed(3)} outW ${f.outW.toFixed(3)} innT ${f.innT.toFixed(3)} | sac ${f.sac.toFixed(1)} next ${f.sacNext.toFixed(2)} hold ${f.sacHold.toFixed(2)}${mark}`);
 }
 
-// hard evidence gate: a "few frames glitch" = head local spike well above the
-// local neighborhood. Compare each frame's head motion to its 12-frame median.
-const neighbors = (i) => frames.slice(Math.max(from, i - 12), Math.min(to, i + 12) + 1)
-  .map((f) => f.headLocalDeg).sort((a, b) => a - b);
-let glitch = null;
-for (let i = from; i <= to; i++) {
-  const med = neighbors(i)[Math.floor(neighbors(i).length / 2)];
-  if (frames[i].headLocalDeg > Math.max(1.5, med * 3 + 0.8)) { glitch = i; break; }
-}
-if (glitch !== null) {
-  console.error(`\nHEAD GLITCH REPRODUCED: frame ${glitch} (t=${frames[glitch].t.toFixed(3)}s) — head local ${frames[glitch].headLocalDeg.toFixed(2)} deg/frame vs neighborhood median`);
+// hard evidence gate (telemetry-parity threshold 0.5 deg/frame, ~10x the
+// idle head baseline; a spike must ALSO be ~3x its local neighborhood so
+// legitimate sustained clip motion — e.g. a head return inside the warp —
+// is not flagged, only few-frame bursts against stillness)
+const detectSpike = (field) => {
+  const neighbors = (i) => frames.slice(Math.max(from, i - 12), Math.min(to, i + 12) + 1)
+    .map((f) => f[field]).sort((a, b) => a - b);
+  for (let i = from; i <= to; i++) {
+    const around = neighbors(i);
+    const med = around[Math.floor(around.length / 2)];
+    if (frames[i][field] > Math.max(0.5, med * 3 + 0.2)) return { i, med };
+  }
+  return null;
+};
+const localGlitch = detectSpike("headLocalDeg");
+const worldGlitch = detectSpike("headWorldDeg");
+if (localGlitch || worldGlitch) {
+  const g = localGlitch ?? worldGlitch;
+  const field = localGlitch ? "local" : "WORLD";
+  console.error(`\nHEAD GLITCH REPRODUCED (${field}): frame ${g.i} (t=${frames[g.i].t.toFixed(3)}s) — local ${frames[g.i].headLocalDeg.toFixed(2)} / world ${frames[g.i].headWorldDeg.toFixed(2)} deg/frame; neighborhood median ${g.med.toFixed(2)}`);
   process.exit(1);
 }
-console.log("\nno few-frame head discontinuity detected in the return window");
+console.log("\nno few-frame head discontinuity detected in local or world rotation");
