@@ -4,6 +4,7 @@ import { createAvatar, DEFAULT_CHARACTER_GLB, type AvatarKind } from "./avatar/f
 import type { AvatarRenderer, FaceFrame } from "./avatar/types";
 import { sampleFrames, lerpWeights } from "./avatar/interpolation";
 import { UtterancePlayer } from "./audio/player";
+import { ChatLatencyTracker } from "./chatLatency.mjs";
 import { AvatarSocket, defaultWsUrl } from "./net/ws";
 import { STATE_META, type AgentState } from "./state/status";
 import { createFaceHud, type FaceHud } from "./debug/hud";
@@ -55,11 +56,15 @@ export default function App() {
   const faceBuffer = useRef<FaceFrame[]>([]);
   const sendTimeRef = useRef<number>(0);
   const uttRef = useRef<string | null>(null); // current utterance; stale ones are dropped
+  const chatTimingRef = useRef<ChatLatencyTracker | null>(null);
 
   const [status, setStatus] = useState<AgentState>("idle");
   const statusRef = useRef<AgentState>("idle");
   const [connected, setConnected] = useState(false);
   const [ttfaMs, setTtfaMs] = useState<number | null>(null);
+  const [answerTtfaMs, setAnswerTtfaMs] = useState<number | null>(null);
+  const [playbackCompleteMs, setPlaybackCompleteMs] = useState<number | null>(null);
+  const [searchDurationMs, setSearchDurationMs] = useState<number | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [characterKind, setCharacterKind] = useState<AvatarKind>(
@@ -88,6 +93,33 @@ export default function App() {
   const gazeKeyRef = useRef("");
   const [gazeMode, setGazeMode] = useState<GazeMode | null>(null);
   const [showGaze, setShowGaze] = useState(false);
+
+  const configurePlayer = (player: UtterancePlayer) => {
+    player.onFirstPlay = () => {
+      setStatus("speaking");
+      const timing = chatTimingRef.current;
+      const elapsed = timing && timing.uttId === uttRef.current
+        ? timing.markFirstAudibleAudio()
+        : Math.round(performance.now() - sendTimeRef.current);
+      setTtfaMs(elapsed);
+    };
+    player.onSegmentStart = (segment) => {
+      const timing = chatTimingRef.current;
+      if (!timing || timing.uttId !== uttRef.current) return;
+      const elapsed = timing.markSegmentStart(segment);
+      if (elapsed === null) return;
+      setAnswerTtfaMs(elapsed);
+    };
+    player.onEnded = () => {
+      setStatus("idle");
+      const timing = chatTimingRef.current;
+      if (!timing || timing.uttId !== uttRef.current) return;
+      const snapshot = timing.markPlaybackComplete();
+      if (!snapshot) return;
+      setPlaybackCompleteMs(snapshot.playback_complete_ms);
+      console.info("[chat-latency]", snapshot);
+    };
+  };
 
   useEffect(() => {
     const key = `character.gaze:${characterKind}:${glbUrl || ""}`;
@@ -370,11 +402,7 @@ export default function App() {
     const ensurePlayer = () => {
       if (!playerRef.current) {
         const p = new UtterancePlayer();
-        p.onFirstPlay = () => {
-          setStatus("speaking");
-          setTtfaMs(Math.round(performance.now() - sendTimeRef.current));
-        };
-        p.onEnded = () => setStatus("idle");
+        configurePlayer(p);
         playerRef.current = p;
       }
       return playerRef.current;
@@ -392,9 +420,9 @@ export default function App() {
         // already-advanced clock — the mouth freezes on the last frame.
         playerRef.current?.cancel();
       },
-      onSentence: (utt, _i, durMs, b64) => {
+      onSentence: (utt, _i, durMs, b64, segment) => {
         if (utt !== uttRef.current) return; // stale utterance
-        void ensurePlayer().enqueue(b64, durMs);
+        void ensurePlayer().enqueue(b64, durMs, segment);
       },
       onFace: (utt, tMs, w) => {
         if (utt !== uttRef.current) return; // stale utterance
@@ -411,9 +439,17 @@ export default function App() {
           return [...t, { role: "assistant", utt, text }];
         });
       },
-      onEnd: (utt) => { /* player.onEnded drives idle; safety net: */
+      onAgentTiming: (utt, tool, durationMs) => {
+        const timing = chatTimingRef.current;
+        if (!timing || timing.uttId !== utt) return;
+        if (tool === "web_search") {
+          timing.markWebSearch(durationMs);
+          setSearchDurationMs(timing.webSearchMs);
+        }
+      },
+      onEnd: (utt) => {
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
-        if ((playerRef.current?.getUtteranceTimeMs() ?? -1) < 0) setStatus("idle");
+        playerRef.current?.finish();
       },
       onError: (m) => { setError(m); setStatus("idle"); },
     });
@@ -427,14 +463,14 @@ export default function App() {
     if (!trimmed || !socketRef.current) return;
     const player = playerRef.current ?? new UtterancePlayer();
     playerRef.current = player;
+    configurePlayer(player);
     player.unlock();
-    player.onFirstPlay = () => {
-      setStatus("speaking");
-      setTtfaMs(Math.round(performance.now() - sendTimeRef.current));
-    };
-    player.onEnded = () => setStatus("idle");
-    sendTimeRef.current = performance.now();
+    const startedAt = performance.now();
+    sendTimeRef.current = startedAt;
     setTtfaMs(null);
+    setAnswerTtfaMs(null);
+    setPlaybackCompleteMs(null);
+    setSearchDurationMs(null);
     setError(null);
     setStatus("thinking");
     const opts = {
@@ -444,9 +480,11 @@ export default function App() {
       bsMultipliers: panelDirty ? bsValues : undefined,
     };
     if (mode === "chat") {
-      socketRef.current.sendChat(trimmed, opts);
+      const uttId = socketRef.current.sendChat(trimmed, opts);
+      chatTimingRef.current = new ChatLatencyTracker(uttId, startedAt);
       setTranscript((t) => [...t, { role: "user", text: trimmed }]);
     } else {
+      chatTimingRef.current = null;
       socketRef.current.sendSpeak(trimmed, opts);
     }
     setText("");
@@ -474,13 +512,21 @@ export default function App() {
     if (!said) { setStatus("idle"); return; }
     setTranscript((t) => [...t, { role: "user", text: said }]);
     setStatus("thinking");
-    sendTimeRef.current = performance.now();
-    socketRef.current?.sendChat(said, {
+    const startedAt = performance.now();
+    sendTimeRef.current = startedAt;
+    setTtfaMs(null);
+    setAnswerTtfaMs(null);
+    setPlaybackCompleteMs(null);
+    setSearchDurationMs(null);
+    const uttId = socketRef.current?.sendChat(said, {
       voice: voice || undefined,
       style: actor || undefined,
       faceParams: panelDirty ? faceValues : undefined,
       bsMultipliers: panelDirty ? bsValues : undefined,
     });
+    if (uttId) {
+      chatTimingRef.current = new ChatLatencyTracker(uttId, startedAt);
+    }
   };
 
   const makeRecognition = (): SpeechRecognitionLike => {
@@ -579,7 +625,14 @@ export default function App() {
       <div className="topbar">
         <span className="pill" style={{ background: meta.color }}>{meta.label}</span>
         <span className={`dot ${connected ? "on" : "off"}`} title={connected ? "connected" : "disconnected"} />
-        {ttfaMs !== null && <span className="ttfa">TTFA {ttfaMs} ms</span>}
+        {ttfaMs !== null && (
+          <span className="ttfa" title="TTFA is first audible audio (including any spoken search acknowledgment). Answer time excludes that acknowledgment.">
+            TTFA {ttfaMs} ms
+            {answerTtfaMs !== null && ` · answer ${answerTtfaMs} ms`}
+            {searchDurationMs !== null && ` · search ${searchDurationMs} ms`}
+            {playbackCompleteMs !== null && ` · total ${playbackCompleteMs} ms`}
+          </span>
+        )}
         <label className="hud-toggle" title="Face debug HUD: playhead + top blendshape weights">
           <input
             type="checkbox"

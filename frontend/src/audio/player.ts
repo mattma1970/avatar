@@ -15,6 +15,8 @@ export class UtterancePlayer {
   private firstPlayFired = false;
   private pending = 0;
   private cancelled = false;
+  private streamEnded = false;
+  private endFired = false;
   /** Bumped on cancel; enqueues/onended from an older generation are ignored. */
   private gen = 0;
   /** Serializes enqueues so concurrent decodeAudioData calls can't race the slot clock. */
@@ -22,7 +24,9 @@ export class UtterancePlayer {
 
   /** Fired once, when the first sentence actually becomes audible. */
   onFirstPlay: (() => void) | null = null;
-  /** Fired when all queued sentences have finished playing. */
+  /** Fired when a tagged progress/answer audio segment actually starts. */
+  onSegmentStart: ((segment: "progress" | "answer") => void) | null = null;
+  /** Fired after the server ended the stream and queued audio has finished. */
   onEnded: (() => void) | null = null;
 
   private ensureCtx(): AudioContext {
@@ -45,15 +49,19 @@ export class UtterancePlayer {
    * Scheduling: first sentence starts at ctx.currentTime + LEAD; subsequent
    * sentences start after the previous one ends.
    */
-  enqueue(wavBase64: string, _serverDurationMs: number): Promise<void> {
+  enqueue(wavBase64: string, _serverDurationMs: number,
+          segment: "progress" | "answer" = "answer"): Promise<void> {
     // Serialize: each sentence must finish claiming its slot before the next
     // one computes its start time, or two concurrent decodes both see an
     // empty timeline and overlap.
-    this.chain = this.chain.then(() => this.enqueueOne(wavBase64)).catch(() => {});
+    this.chain = this.chain
+      .then(() => this.enqueueOne(wavBase64, segment))
+      .catch(() => {});
     return this.chain;
   }
 
-  private async enqueueOne(wavBase64: string): Promise<void> {
+  private async enqueueOne(wavBase64: string,
+                           segment: "progress" | "answer"): Promise<void> {
     const gen = this.gen;
     const ctx = this.ensureCtx();
     const bytes = base64ToArrayBuffer(wavBase64);
@@ -79,7 +87,7 @@ export class UtterancePlayer {
     src.onended = () => {
       if (gen !== this.gen) return; // stale source from a cancelled utterance
       this.pending--;
-      if (this.pending === 0 && !this.cancelled && this.onEnded) this.onEnded();
+      this.maybeFireEnded();
     };
 
     // Fire onFirstPlay at the moment audio actually starts.
@@ -87,11 +95,27 @@ export class UtterancePlayer {
       this.firstPlayFired = true;
       const delayMs = Math.max(0, (startCtx - ctx.currentTime) * 1000);
       setTimeout(() => {
-        if (!this.cancelled && this.onFirstPlay) this.onFirstPlay();
+        if (gen === this.gen && !this.cancelled && this.onFirstPlay) this.onFirstPlay();
       }, delayMs);
     }
+    const segmentDelayMs = Math.max(0, (startCtx - ctx.currentTime) * 1000);
+    setTimeout(() => {
+      if (gen === this.gen && !this.cancelled) this.onSegmentStart?.(segment);
+    }, segmentDelayMs);
 
     src.start(startCtx);
+  }
+
+  /** Mark the server's end event; onEnded then means the final audio finished. */
+  finish(): void {
+    this.streamEnded = true;
+    void this.chain.then(() => this.maybeFireEnded());
+  }
+
+  private maybeFireEnded(): void {
+    if (!this.streamEnded || this.pending !== 0 || this.endFired || this.cancelled) return;
+    this.endFired = true;
+    this.onEnded?.();
   }
 
   /** Ms since the utterance became audible; -1 if nothing is playing. */
@@ -113,6 +137,8 @@ export class UtterancePlayer {
     this.nextSlotMs = 0;
     this.utteranceStartCtx = -1;
     this.firstPlayFired = false;
+    this.streamEnded = false;
+    this.endFired = false;
     this.cancelled = false; // re-arm for the next utterance
   }
 

@@ -1,0 +1,110 @@
+import json
+import unittest
+
+from app.agent.loop import AgentLoop
+from app.agent.llm_client import LLMEvent, ToolCall
+from app.agent.tools import FirecrawlSearch, ToolRegistry
+
+
+class FakeTool:
+    name = "web_search"
+    description = "Search web"
+    parameters = {"type": "object"}
+
+    def __init__(self):
+        self.calls = []
+
+    async def execute(self, arguments):
+        self.calls.append(arguments)
+        return {"results": [{"title": "Example", "url": "https://example.test"}]}
+
+
+class FakeLLM:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def stream_events(self, messages, tools=None):
+        self.calls.append({"messages": list(messages), "tools": tools})
+        events = self.responses.pop(0)
+        for event in events:
+            yield event
+
+
+class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_general_knowledge_stream_does_not_execute_search(self):
+        tool = FakeTool()
+        llm = FakeLLM([[LLMEvent(kind="text", text="The sky is blue.")]])
+        loop = AgentLoop(llm, ToolRegistry([tool]))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "Why is the sky blue?"}])]
+
+        self.assertEqual(tool.calls, [])
+        self.assertEqual(
+            [(event.kind, event.text, event.segment) for event in output],
+            [("speech", "The sky is blue.", "answer")])
+        self.assertEqual(llm.calls[0]["tools"][0]["function"]["name"], "web_search")
+
+    async def test_search_ack_tool_result_and_final_answer_order(self):
+        tool = FakeTool()
+        call = ToolCall("call-1", "web_search", '{"query":"current weather"}')
+        llm = FakeLLM([
+            [LLMEvent(kind="tool_calls", tool_calls=(call,))],
+            [LLMEvent(kind="text", text="It is currently 10 degrees.")],
+        ])
+        loop = AgentLoop(llm, ToolRegistry([tool]))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "What's the weather now?"}])]
+
+        self.assertEqual(tool.calls, [{"query": "current weather"}])
+        self.assertEqual(
+            [(event.kind, event.text, event.segment) for event in output],
+            [
+                ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("tool_timing", "", "answer"),
+                ("speech", "It is currently 10 degrees.", "answer"),
+            ])
+        followup = llm.calls[1]["messages"]
+        self.assertEqual(followup[-2]["tool_calls"][0]["id"], "call-1")
+        self.assertEqual(followup[-1]["tool_call_id"], "call-1")
+        self.assertIn("Example", json.loads(followup[-1]["content"])["results"][0]["title"])
+
+    async def test_at_most_four_calls_and_tools_removed_after_cap(self):
+        tool = FakeTool()
+        responses = [
+            [LLMEvent(kind="tool_calls", tool_calls=(
+                ToolCall(f"call-{i}", "web_search", '{"query":"q"}'),))]
+            for i in range(4)
+        ]
+        responses.append([LLMEvent(kind="text", text="Here is the result.")])
+        llm = FakeLLM(responses)
+        loop = AgentLoop(llm, ToolRegistry([tool]), max_tool_calls=100)
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "Search repeatedly"}])]
+
+        self.assertEqual(len(tool.calls), 4)
+        self.assertIsNone(llm.calls[-1]["tools"])
+        self.assertEqual(output[-1].text, "Here is the result.")
+
+    async def test_missing_search_key_speaks_safe_fallback_without_search_timing(self):
+        call = ToolCall("call-no-key", "web_search", '{"query":"current facts"}')
+        llm = FakeLLM([[LLMEvent(kind="tool_calls", tool_calls=(call,))]])
+        loop = AgentLoop(llm, ToolRegistry([FirecrawlSearch()]))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "What is current?"}])]
+
+        self.assertEqual(
+            [(event.kind, event.text, event.segment) for event in output],
+            [
+                ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("speech", "I couldn't verify that with web search just now.", "answer"),
+            ])
+        self.assertFalse(any(event.kind == "tool_timing" for event in output))
+
+
+if __name__ == "__main__":
+    unittest.main()

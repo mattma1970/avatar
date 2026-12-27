@@ -9,5 +9,9 @@ starts talking while the LLM is still generating.
 """
 
 from .llm_client import LLMClient, LLMUnavailable, sentences_from_deltas
+from .loop import AgentLoop, AgentOutput
 
-__all__ = ["LLMClient", "LLMUnavailable", "sentences_from_deltas"]
+__all__ = [
+    "AgentLoop", "AgentOutput", "LLMClient", "LLMUnavailable",
+    "sentences_from_deltas",
+]

@@ -5,9 +5,10 @@
  *   Client -> Server:  {type:"speak"|"chat", text, utt_id, voice?, style?,
  *                       face_params?, bs_multipliers?} | {type:"cancel"} | {type:"ping"}
  *   Server -> Client:  {type:"begin", utt_id, sample_rate, shapes}
- *                      {type:"sentence", utt_id, index, duration_ms, audio_b64}
+ *                      {type:"sentence", utt_id, index, segment, duration_ms, audio_b64}
  *                      {type:"face", utt_id, frames:[[t_ms, w0..w51], ...]}  (batched)
  *                      {type:"state", state} | {type:"agent_text", utt_id, text}
+ *                      {type:"agent_timing", utt_id, tool, duration_ms}
  *                      {type:"end", utt_id} | {type:"error", message}
  *
  * "chat" routes the text through the avatar's LLM: the reply streams back
@@ -20,10 +21,12 @@
  */
 export interface ServerEvents {
   onBegin?: (uttId: string, sampleRate: number, shapes: string[]) => void;
-  onSentence?: (uttId: string, index: number, durationMs: number, audioB64: string) => void;
+  onSentence?: (uttId: string, index: number, durationMs: number, audioB64: string,
+                 segment: "progress" | "answer") => void;
   onFace?: (uttId: string, tMs: number, weights: number[]) => void;
   onState?: (state: string) => void;
   onAgentText?: (uttId: string, text: string) => void;
+  onAgentTiming?: (uttId: string, tool: string, durationMs: number) => void;
   onEnd?: (uttId: string) => void;
   onError?: (message: string) => void;
   onOpen?: () => void;
@@ -60,7 +63,11 @@ export class AvatarSocket {
       try { msg = JSON.parse(ev.data); } catch { return; }
       switch (msg.type) {
         case "begin": this.handlers.onBegin?.(msg.utt_id, msg.sample_rate, msg.shapes); break;
-        case "sentence": this.handlers.onSentence?.(msg.utt_id, msg.index, msg.duration_ms, msg.audio_b64); break;
+        case "sentence":
+          this.handlers.onSentence?.(
+            msg.utt_id, msg.index, msg.duration_ms, msg.audio_b64,
+            msg.segment === "progress" ? "progress" : "answer");
+          break;
         case "face":
           // Batched: [{t_ms, dense 52-vector}, ...] — fanned out to onFace per frame.
           for (const [t_ms, w] of msg.frames as [number, number[]][]) {
@@ -69,6 +76,7 @@ export class AvatarSocket {
           break;
         case "state": this.handlers.onState?.(msg.state); break;
         case "agent_text": this.handlers.onAgentText?.(msg.utt_id, msg.text); break;
+        case "agent_timing": this.handlers.onAgentTiming?.(msg.utt_id, msg.tool, msg.duration_ms); break;
         case "end": this.handlers.onEnd?.(msg.utt_id); break;
         case "error": this.handlers.onError?.(msg.message); break;
       }
