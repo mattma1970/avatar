@@ -13,7 +13,7 @@ export interface FaceHud {
   el: HTMLElement;
   /** Call every render frame; internally throttled. */
   update(tMs: number, frames: number, lastFrameMs: number | null,
-         weights: number[] | null): void;
+         weights: number[] | null, bodyPhase?: string): void;
 }
 
 function bar(w: number): string {
@@ -25,17 +25,20 @@ export function createFaceHud(): FaceHud {
   el.className = "face-hud";
   const clock = document.createElement("div");
   clock.className = "face-hud-clock";
+  const body = document.createElement("div");
+  body.style.cssText = "margin:2px 0;font-weight:600;";
   const list = document.createElement("pre");
-  el.append(clock, list);
+  el.append(clock, body, list);
 
   let lastUpdate = 0;
 
   const update = (tMs: number, frames: number, lastFrameMs: number | null,
-                  weights: number[] | null) => {
+                  weights: number[] | null, bodyPhase?: string) => {
     const now = performance.now();
     if (now - lastUpdate < UPDATE_MS) return;
     lastUpdate = now;
 
+    body.textContent = bodyPhase ? `body: ${bodyPhase}` : "";
     if (tMs < 0) {
       clock.textContent = "idle — no utterance playing";
       list.textContent = "";

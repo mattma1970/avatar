@@ -326,6 +326,14 @@ export class BodyAnimator {
     return "loop";
   }
 
+  /** Diagnostic: the named body phase for the HUD ("gesture:ArmStretch",
+   *  "settle:ArmStretch→Still", "loop:Still"). */
+  get phaseLabel(): string {
+    if (this.gesture) return `gesture:${this.gesture.getClip().name}`;
+    if (this.exitBlend) return `settle:${this.exitBlend.out.getClip().name}→${this.currentLoopClip?.name ?? "?"}`;
+    return `loop:${this.currentLoopClip?.name ?? "-"}`;
+  }
+
   setState(state: AvatarState): void {
     if (state === this.state) return;
     this.state = state;

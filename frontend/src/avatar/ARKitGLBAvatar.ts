@@ -267,8 +267,14 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     // AVA-22 head telemetry: per-frame world-rotation delta of the Head
     // bone, ring-buffered; anomalous frames (> 0.5 deg, ~10x idle baseline)
     // log to the console with phase + recent context, so browser-only
-    // gesture-return artifacts can be captured exactly. Remove once the
-    // gesture-return quality is signed off.
+    // gesture-return artifacts can be captured exactly. Phase TRANSITIONS
+    // also log (named) so telemetry spikes self-identify their gesture.
+    // Remove once the gesture-return quality is signed off.
+    const phaseLabel = this.body?.phaseLabel ?? "no-body";
+    if (phaseLabel !== this.teleLastPhase) {
+      console.log(`[body] ${phaseLabel}`);
+      this.teleLastPhase = phaseLabel;
+    }
     if (this.teleHead) {
       const q = this.teleHead.getWorldQuaternion(this.teleQ);
       const deg = THREE.MathUtils.radToDeg(q.angleTo(this.telePrev));
@@ -290,6 +296,10 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   private telePrev = new THREE.Quaternion();
   private teleRing: number[] = [];
   private teleQ = new THREE.Quaternion();
+  private teleLastPhase = "";
+
+  /** HUD diagnostic: the named body-animation phase. */
+  get bodyPhaseLabel(): string { return this.body?.phaseLabel ?? "no-body"; }
 
   dispose(): void {
     this.body?.dispose();

@@ -54,6 +54,10 @@ export interface AvatarRenderer {
   setGazeConfig?(cfg: GazeConfig): void;
   /** Active gaze rig support, for UI hints (null = no gaze layer). */
   readonly gazeMode?: GazeMode | null;
+
+  /** HUD diagnostic: the named body-animation phase (e.g. "gesture:ArmStretch",
+   *  "settle:ArmStretch→Still"). Present on body-animated characters. */
+  readonly bodyPhaseLabel?: string;
 }
 
 /** Ensure a weight vector has the right length, padding/truncating safely. */
