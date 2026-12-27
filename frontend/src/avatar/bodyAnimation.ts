@@ -329,7 +329,10 @@ export class BodyAnimator {
     for (const act of this.loopActions) act.fadeOut(GESTURE_FADE);
     this.loopActions.clear();
     this.currentLoopClip = null;
-    a.reset().play().fadeIn(GESTURE_FADE);
+    a.reset().play();
+    a.setEffectiveWeight(1); // base weight for the fadeIn ramp — actions are
+    // CACHED per clip: never inherit a base poisoned by a previous settle.
+    a.fadeIn(GESTURE_FADE);
     this.current?.fadeOut(GESTURE_FADE);
     this.current = a;
   }
@@ -374,6 +377,14 @@ export class BodyAnimator {
     const e = this.exitBlend!;
     this.exitBlend = null;
     e.out.stop();
+    // CRITICAL: restore the BASE weight. The settle's last tick left it at
+    // ~0, and fadeIn() on the clip's next use MULTIPLIES the base by its
+    // 0->1 ramp — a poisoned base made every later gesture invisible
+    // (frozen rest-pose body), and the setEffectiveWeight(1) at the next
+    // settle's start then snapped 0->1 in a single frame (measured
+    // 1992 deg/frame) — which the gaze layer's additive-over-mixer head
+    // writes turned into a violent runaway spin (PR #3 review bug).
+    e.out.setEffectiveWeight(1);
     e.inn.setEffectiveWeight(1);
     this.playState(STATE_FADE);
   }
