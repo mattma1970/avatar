@@ -222,6 +222,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
 
     // 1. Body clips write bone locals (absolute, per frame).
     this.body?.update(dt);
+    if (this.teleHead) this.teleMixerFrame.copy(this.teleHead.quaternion);
 
     // 2. Gaze solves ON TOP of the fresh clip values (additive, world-space):
     //    eye contact with the camera + manual resting offsets. In morph
@@ -288,20 +289,32 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       if (deg > 0.5) {
         const tail = this.teleRing.slice(-12).map((d) => d.toFixed(2)).join(", ");
         const degPerSecond = dt > 0 ? deg / dt : 0;
+        const mixerLocalDeg = this.teleMixerReady
+          ? THREE.MathUtils.radToDeg(this.teleMixerPrev.angleTo(this.teleMixerFrame))
+          : 0;
+        const gazeWriteDeg = THREE.MathUtils.radToDeg(
+          this.teleMixerFrame.angleTo(this.teleHead.quaternion));
         console.log(
           `[head-telemetry] ${deg.toFixed(2)}°/f ` +
           `(${degPerSecond.toFixed(1)}°/s; dt=${(dt * 1000).toFixed(1)}ms) ` +
           `@ ${elapsed.toFixed(2)}s (${phaseLabel}) ` +
+          `mixer-head-local: ${mixerLocalDeg.toFixed(2)}°; ` +
+          `gaze-write: ${gazeWriteDeg.toFixed(2)}°; ` +
           `chain-local: [${localDeltas.join(", ")}] ` +
           `actions: ${this.body?.diagnosticState ?? "no-body"} ` +
           `recent: [${tail}]`,
         );
       }
       this.telePrev.copy(q);
+      this.teleMixerPrev.copy(this.teleMixerFrame);
+      this.teleMixerReady = true;
     } else {
       this.teleHead = this.object3D.getObjectByName("Head") ?? null;
       if (this.teleHead) {
         this.telePrev.copy(this.teleHead.getWorldQuaternion(this.teleQ));
+        this.teleMixerFrame.copy(this.teleHead.quaternion);
+        this.teleMixerPrev.copy(this.teleMixerFrame);
+        this.teleMixerReady = true;
         for (let node: THREE.Object3D | null = this.teleHead;
              node && node !== this.object3D;
              node = node.parent) {
@@ -314,6 +327,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   // Telemetry state (see the update-tail block above).
   private teleHead: THREE.Object3D | null = null;
   private teleChain: Array<{ node: THREE.Object3D; previous: THREE.Quaternion }> = [];
+  private teleMixerFrame = new THREE.Quaternion();
+  private teleMixerPrev = new THREE.Quaternion();
+  private teleMixerReady = false;
   private telePrev = new THREE.Quaternion();
   private teleRing: number[] = [];
   private teleQ = new THREE.Quaternion();

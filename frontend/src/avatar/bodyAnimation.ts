@@ -338,13 +338,15 @@ export class BodyAnimator {
   get diagnosticState(): string {
     const describe = (a: THREE.AnimationAction): string =>
       `${a.getClip().name}@${a.time.toFixed(3)}s/w${a.getEffectiveWeight().toFixed(3)}`;
+    const live = [...this.actions.values()]
+      .filter((a) => a.isRunning() || a.getEffectiveWeight() > 0.001)
+      .map(describe);
     if (this.exitBlend) {
       const e = this.exitBlend;
       return `${describe(e.out)} → ${describe(e.inn)} ` +
-        `(${e.elapsed.toFixed(3)}/${e.dur.toFixed(3)}s)`;
+        `(${e.elapsed.toFixed(3)}/${e.dur.toFixed(3)}s); live=[${live.join(", ")}]`;
     }
-    if (this.gesture) return describe(this.gesture);
-    return this.current ? describe(this.current) : "no-action";
+    return `live=[${live.join(", ") || "no-action"}]`;
   }
 
   setState(state: AvatarState): void {
