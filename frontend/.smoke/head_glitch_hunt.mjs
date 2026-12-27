@@ -130,6 +130,8 @@ const stepFrame = () => {
     sac: gaze.sYaw, sacNext: gaze.sacNext, sacHold: gaze.sacHold,
     preQ, postQ: head.quaternion.clone(),
     gesture: !!animator.gesture, settle: !!animator.exitBlend,
+    exitOutTime: animator.exitBlend?.out.time ?? -1,
+    exitOutPaused: animator.exitBlend?.out.paused ?? false,
     actions: [...animator.actions.values()].filter((a) => a.isRunning() || a.getEffectiveWeight() > 0.001)
       .map((a) => `${a.getClip().name}@${a.time.toFixed(3)} w${a.getEffectiveWeight().toFixed(3)}${a.paused ? "P" : ""}`),
   });
@@ -155,9 +157,16 @@ const stillHeadAt = (t) => sampleHead(clipStill, t);
 // head track of the ORIGINAL (un-bridged) NeckStretch for reference
 const clipRawNeck = rebound.find((c) => c.name === GESTURE);
 
-animator.startGesture();
+const cycles = Number(process.argv[7] ?? 1);
 const traceLen = Math.ceil((animator.gestureClips[0].duration + 6) / dt);
-for (let i = 0; i < traceLen; i++) stepFrame(); // gesture + return + settle + idle
+for (let cycle = 0; cycle < cycles; cycle++) {
+  animator.startGesture();
+  animator.nextGestureIn = 1e9; // keep the test's forced cycle count deterministic
+  for (let i = 0; i < traceLen; i++) stepFrame(); // gesture + return + settle + idle
+  if (cycle + 1 < cycles) {
+    for (let i = 0; i < Math.ceil(15 / dt); i++) stepFrame(); // earliest real scheduler gap
+  }
+}
 
 // --- mechanism identification: what is the mixer actually writing? -----------
 console.log("\nboundary pose forensics (angle of the actual written head vs candidates, deg):");
@@ -178,6 +187,27 @@ function outWTotal(f) { return f.outW >= 0 ? f.outW : 1; }
 const endIdx = frames.map((f) => f.gesture).lastIndexOf(true);
 const settleEndIdx = frames.map((f) => f.settle).lastIndexOf(true);
 console.log(`[cam=${CAM}] gesture ends at frame ${endIdx} (t=${frames[endIdx].t.toFixed(2)}s); settle ends at frame ${settleEndIdx}`);
+const gestureEnds = [];
+for (let i = 0; i < frames.length; i++) {
+  if (frames[i].gesture && !frames[i + 1]?.gesture) gestureEnds.push(i);
+}
+for (let cycle = 0; cycle < gestureEnds.length; cycle++) {
+  const end = gestureEnds[cycle];
+  const firstSettle = frames[end + 1];
+  if (!firstSettle?.exitOutPaused
+      || firstSettle.exitOutTime >= animator.gestureClips[0].duration - 1e-4) {
+    throw new Error(`cycle ${cycle + 1}: natural exit did not freeze before the terminal clip sample`);
+  }
+  const settleEnd = frames.findIndex((f, i) => i > end && !f.settle && frames[i - 1]?.settle);
+  const stop = settleEnd >= 0 ? Math.min(frames.length - 1, settleEnd + Math.ceil(0.5 / dt)) : frames.length - 1;
+  const start = Math.max(0, end - Math.ceil(1 / dt));
+  let localMax = 0, worldMax = 0;
+  for (let i = start; i <= stop; i++) {
+    localMax = Math.max(localMax, frames[i].headLocalDeg);
+    worldMax = Math.max(worldMax, frames[i].headWorldDeg);
+  }
+  console.log(`[cycle ${cycle + 1}] max head local/world: ${localMax.toFixed(2)}/${worldMax.toFixed(2)}°/frame`);
+}
 
 // print the trace around the return's end: last 1.0s of clip + settle + 0.5s
 const from = Math.max(0, endIdx - Math.ceil(1 / dt));

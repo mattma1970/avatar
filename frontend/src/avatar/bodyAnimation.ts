@@ -363,6 +363,16 @@ export class BodyAnimator {
   }
 
   update(dt: number): void {
+    // Natural LoopOnce completion can expose a terminal-frame discontinuity
+    // even when the imported clip's sampled tail lands on the idle rest pose.
+    // Freeze on the previous bridged tail sample and begin the normal exit
+    // crossfade BEFORE the mixer evaluates the exact duration endpoint. This
+    // keeps a bad final runtime sample from being written at full weight.
+    if (this.gesture && this.gesture.isRunning()
+        && this.gesture.time + dt >= this.gesture.getClip().duration - 1e-6) {
+      this.gesture.paused = true;
+      this.endGesture(GESTURE_EXIT);
+    }
     if (this.exitBlend) this.tickExitBlend(dt); // weights apply to this frame
     this.mixer.update(dt);
     // Seamless loop wrap: shortly before the current twin hits the clip end,

@@ -137,10 +137,15 @@ const runCycle = (label, capOverride) => {
   if (!animator.gesture) throw new Error(`${label}: forced gesture did not start`);
   if (capOverride) animator.gestureCap = capOverride;
   const v = [], had = [];
+  let naturalExit = null;
   while (v.length < (gestureDur(capOverride) + 4) * 60) {
     had.push(!!animator.gesture);
     v.push(stepFrame());
     if (v.length > 1 && !had[v.length - 1] && had[v.length - 2]) {
+      if (!capOverride) {
+        const out = animator.exitBlend?.out;
+        naturalExit = out ? { time: out.time, paused: out.paused } : null;
+      }
       for (let k = 0; k < 2.0 * 60; k++) { had.push(false); v.push(stepFrame()); }
       break;
     }
@@ -163,7 +168,7 @@ const runCycle = (label, capOverride) => {
   const seamA = Math.abs((v[exitStart] ?? 0) - v[end]);
   const seamB = Math.abs((v[settleEnd + 1] ?? 0) - v[settleEnd]);
   console.log(`${label}: bodyPeak ${bodyPeak.toFixed(2)} | entryPeak ${entryPeak.toFixed(2)} | settle ${(settleDur * 1000).toFixed(0)} ms | exitPeak ${exitPeak.toFixed(2)} | seams ${seamA.toFixed(2)}/${seamB.toFixed(2)}`);
-  return { label, bodyPeak, entryPeak, settleDur, exitPeak, seamA, seamB };
+  return { label, bodyPeak, entryPeak, settleDur, exitPeak, seamA, seamB, naturalExit };
 };
 function gestureDur(cap) {
   return cap ? cap + 2 : clipRaw.duration;
@@ -187,6 +192,8 @@ for (let cycle = 1; cycle <= 3; cycle++) {
   chk(m.settleDur <= 0.6, `${m.label}: post-exit window ${m.settleDur.toFixed(2)}s > 0.6s — the return is not carried by the clip's own tail`);
   chk(m.exitPeak <= 2 * bridgedPeak, `${m.label}: exit peak ${m.exitPeak.toFixed(2)} > ${ (2 * bridgedPeak).toFixed(2)}`);
   chk(m.seamA <= 4 && m.seamB <= 4, `${m.label}: seams ${m.seamA.toFixed(2)}/${m.seamB.toFixed(2)} > 4`);
+  chk(!!m.naturalExit?.paused && m.naturalExit.time < clipBridged.duration - 1e-4,
+    `${m.label}: natural exit evaluated the exact terminal clip sample (${m.naturalExit?.time.toFixed(3) ?? "missing"}/${clipBridged.duration.toFixed(3)}s)`);
 }
 // cycle 4: cap-interrupted — the AVA-21 settle AC lives here
 {
