@@ -48,6 +48,9 @@ class Settings:
         "Be warm, direct and a little playful."))
     llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "256"))
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.7"))
+    # Tool-aware turns use deterministic sampling so current-fact requests
+    # reliably choose a tool when instructed, without changing plain callers.
+    llm_tool_temperature: float = float(os.getenv("LLM_TOOL_TEMPERATURE", "0"))
     # Conversation history kept per session (bounding keeps prompts small).
     llm_history_messages: int = int(os.getenv("LLM_HISTORY_MESSAGES", "16"))
     # Firecrawl Search is disabled when no key is configured; never log it.

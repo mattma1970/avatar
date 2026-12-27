@@ -58,7 +58,9 @@ class LLMClient:
             "model": self.model,
             "messages": messages,
             "stream": True,
-            "temperature": settings.llm_temperature,
+            "temperature": (
+                settings.llm_tool_temperature if tools
+                else settings.llm_temperature),
             "max_tokens": settings.llm_max_tokens,
         }
         if tools:

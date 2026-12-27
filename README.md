@@ -96,6 +96,7 @@ Notes:
 | `LLM_BASE_URL` | *(empty)* | OpenAI-compatible endpoint for the avatar's brain (compose points it at the local `llm` service: `http://llm:8000/v1`); empty disables chat |
 | `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
 | `LLM_SYSTEM_PROMPT` | *(persona)* | system prompt; the default asks for short, plain, spoken-style replies |
+| `LLM_TOOL_TEMPERATURE` | `0` | sampling temperature on tool-aware chat turns; deterministic by default for reliable tool selection |
 | `FIRECRAWL_API_KEY` | *(empty)* | server-side Firecrawl Search API key; required to enable web search, never put it in frontend config or logs |
 | `FIRECRAWL_TIMEOUT_S` | `12` | per-request timeout for web search |
 | `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF (Mistral, Qwen, LFM2.5…) |

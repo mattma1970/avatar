@@ -5,6 +5,7 @@ import httpx
 
 from app.agent.llm_client import LLMClient, LLMEvent, LLMUnavailable
 from app.agent.tools import FirecrawlSearch, ToolRegistry
+from app.config import settings
 
 
 def sse(*objects):
@@ -13,6 +14,27 @@ def sse(*objects):
 
 
 class ToolClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_llm_plain_stream_keeps_existing_sampling_temperature(self):
+        captured = {}
+        chunks = [
+            {"choices": [{"delta": {"content": "The sky is blue."}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
+
+        def handler(request):
+            captured["payload"] = json.loads(request.content)
+            return sse(*chunks)
+
+        client = LLMClient(
+            "http://llm.test/v1", "", "test",
+            transport=httpx.MockTransport(handler))
+        events = [event async for event in client.stream_events(
+            [{"role": "user", "content": "Why is the sky blue?"}])]
+
+        self.assertEqual([event.text for event in events], ["The sky is blue."])
+        self.assertEqual(captured["payload"]["temperature"], settings.llm_temperature)
+        self.assertNotIn("tools", captured["payload"])
+
     async def test_llm_accumulates_fragmented_tool_call_and_uses_auto(self):
         chunks = [
             {"choices": [{"delta": {"tool_calls": [
@@ -45,6 +67,8 @@ class ToolClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.name, "web_search")
         self.assertEqual(json.loads(call.arguments), {"query": "latest news"})
         self.assertEqual(captured["payload"]["tool_choice"], "auto")
+        self.assertEqual(captured["payload"]["temperature"],
+                         settings.llm_tool_temperature)
 
     async def test_llm_rejects_mixed_text_and_tool_call_response(self):
         chunks = [
