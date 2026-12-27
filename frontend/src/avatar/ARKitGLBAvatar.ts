@@ -280,24 +280,40 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       const deg = THREE.MathUtils.radToDeg(q.angleTo(this.telePrev));
       this.teleRing.push(deg);
       if (this.teleRing.length > 180) this.teleRing.shift();
+      const localDeltas = this.teleChain.map(({ node, previous }) => {
+        const localDeg = THREE.MathUtils.radToDeg(node.quaternion.angleTo(previous));
+        previous.copy(node.quaternion);
+        return `${node.name || "unnamed"}:${localDeg.toFixed(2)}°`;
+      });
       if (deg > 0.5) {
         const tail = this.teleRing.slice(-12).map((d) => d.toFixed(2)).join(", ");
         const degPerSecond = dt > 0 ? deg / dt : 0;
         console.log(
           `[head-telemetry] ${deg.toFixed(2)}°/f ` +
           `(${degPerSecond.toFixed(1)}°/s; dt=${(dt * 1000).toFixed(1)}ms) ` +
-          `@ ${elapsed.toFixed(2)}s (${phaseLabel}) recent: [${tail}]`,
+          `@ ${elapsed.toFixed(2)}s (${phaseLabel}) ` +
+          `chain-local: [${localDeltas.join(", ")}] ` +
+          `actions: ${this.body?.diagnosticState ?? "no-body"} ` +
+          `recent: [${tail}]`,
         );
       }
       this.telePrev.copy(q);
     } else {
       this.teleHead = this.object3D.getObjectByName("Head") ?? null;
-      if (this.teleHead) this.telePrev.copy(this.teleHead.getWorldQuaternion(this.teleQ));
+      if (this.teleHead) {
+        this.telePrev.copy(this.teleHead.getWorldQuaternion(this.teleQ));
+        for (let node: THREE.Object3D | null = this.teleHead;
+             node && node !== this.object3D;
+             node = node.parent) {
+          this.teleChain.push({ node, previous: node.quaternion.clone() });
+        }
+      }
     }
   }
 
   // Telemetry state (see the update-tail block above).
   private teleHead: THREE.Object3D | null = null;
+  private teleChain: Array<{ node: THREE.Object3D; previous: THREE.Quaternion }> = [];
   private telePrev = new THREE.Quaternion();
   private teleRing: number[] = [];
   private teleQ = new THREE.Quaternion();

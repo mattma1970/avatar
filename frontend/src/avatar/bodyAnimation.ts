@@ -334,6 +334,19 @@ export class BodyAnimator {
     return `loop:${this.currentLoopClip?.name ?? "-"}`;
   }
 
+  /** Diagnostic: active action times/weights for head-glitch telemetry. */
+  get diagnosticState(): string {
+    const describe = (a: THREE.AnimationAction): string =>
+      `${a.getClip().name}@${a.time.toFixed(3)}s/w${a.getEffectiveWeight().toFixed(3)}`;
+    if (this.exitBlend) {
+      const e = this.exitBlend;
+      return `${describe(e.out)} → ${describe(e.inn)} ` +
+        `(${e.elapsed.toFixed(3)}/${e.dur.toFixed(3)}s)`;
+    }
+    if (this.gesture) return describe(this.gesture);
+    return this.current ? describe(this.current) : "no-action";
+  }
+
   setState(state: AvatarState): void {
     if (state === this.state) return;
     this.state = state;
