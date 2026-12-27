@@ -15,7 +15,7 @@ read the docs for context, read Linear for status.
 
 1. **Acceptance criteria are the definition of done.** If the issue has no
    AC, agree them with the user and write them into the issue *before*
-   implementing.
+   implementing — to the `linear-issue` standard (skill: `@linear-issue`).
 2. **Never silently expand scope.** Adjacent work discovered mid-ticket
    becomes new issues (or sub-issues), linked from the PR.
 3. **Verify before you claim.** Run this repo's gates (below) and put the
@@ -103,6 +103,11 @@ read the docs for context, read Linear for status.
 
 ## Linear hygiene
 
+- Every issue meets the **autonomous-implementable bar**: goal, context,
+  acceptance criteria (observable, binary, verification named), and a
+  verification plan. When creating or refining issues — planning sessions,
+  mid-ticket follow-ups, project breakdowns — load the `linear-issue`
+  skill (`@linear-issue`) and follow it.
 - States: `Backlog → Todo → In Progress → In Review → Done`
   (`Canceled` / `Duplicate` terminal). Keep the issue's state true at
   every step.
