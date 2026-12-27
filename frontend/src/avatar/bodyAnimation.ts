@@ -172,6 +172,92 @@ const EXIT_SNAP = 0.25;       // seconds for the interrupt catch-up
 /** Smoothstep: zero slope at both ends — the settle shape. */
 const easeInOut = (t: number) => t * t * (3 - 2 * t);
 
+// Rest-pose bridges (AVA-22): the RPM gesture packs and the idle clip do NOT
+// share a rest pose (~580-660 deg summed offset, mostly hands/fingers —
+// measured; the entry gap equals the exit gap to ~1 deg). At load time, each
+// gesture clip's head/tail keyframes are warped onto the idle clip's rest
+// pose so gestures START and END where idle lives: the entry crossfade then
+// crosses ~0 deg, and the natural return is carried by the clip's own
+// authored tail instead of the runtime blend. Keyframes outside the windows
+// are untouched; inside, values become mix(original -> rest, smoothstep) —
+// texture preserved, landing exact. The AVA-21 settle remains the
+// cap-interrupt path.
+const BRIDGE_HEAD = 1.0;      // s of clip head eased up from the idle rest
+const BRIDGE_TAIL = 1.2;      // s of clip tail eased down onto the idle rest
+
+/** Warp one clip's head/tail onto the idle rest pose. Pure: dense-samples
+ *  the warp windows off the ORIGINAL interpolants (same animated curve, so
+ *  authored texture is preserved exactly) and returns a NEW clip — loaded
+ *  clips are shared objects and are never mutated. */
+function bridgeClipToRest(clip: THREE.AnimationClip, rest: Map<string, Float32Array>): THREE.AnimationClip {
+  const dur = clip.duration;
+  const headEnd = Math.min(BRIDGE_HEAD, dur / 4); // longer head reads as easing
+  const tailStart = dur - Math.min(BRIDGE_TAIL, dur / 3); // INTO the gesture
+  const EPS = 1e-6;
+  const STEP = 1 / 60;
+  const blendAt = (t: number): number =>
+    t <= headEnd + EPS ? 1 - easeInOut(t / headEnd)
+    : t >= tailStart - EPS ? easeInOut((t - tailStart) / Math.max(dur - tailStart, EPS))
+    : 0;
+  const sampleTimes = (a: number, b: number): number[] => {
+    const ts: number[] = [];
+    for (let t = a; t < b - EPS; t += STEP) ts.push(t);
+    ts.push(b);
+    return ts;
+  };
+  const tracks = clip.tracks.map((track): THREE.KeyframeTrack => {
+    const dot = track.name.lastIndexOf(".");
+    const prop = track.name.slice(dot + 1);
+    const isQuat = prop === "quaternion";
+    const itemSize = isQuat ? 4 : 3;
+    const target = rest.get(track.name.slice(0, dot) + "|" + prop);
+    if (!target || (!isQuat && prop !== "position" && prop !== "scale")) return track;
+    const eval0 = track.createInterpolant();
+    const qa = new THREE.Quaternion(), qt = new THREE.Quaternion(), qo = new THREE.Quaternion();
+    const outT: number[] = [], outV: number[] = [];
+    const push = (t: number, src: ArrayLike<number>) => {
+      const b = blendAt(t);
+      outT.push(t);
+      if (isQuat) {
+        qa.set(src[0], src[1], src[2], src[3]);
+        qt.set(target[0], target[1], target[2], target[3]);
+        qo.slerpQuaternions(qa, qt, b);
+        outV.push(qo.x, qo.y, qo.z, qo.w);
+      } else {
+        for (let k = 0; k < itemSize; k++) outV.push(src[k] + (target[k] - src[k]) * b);
+      }
+    };
+    // Dense samples across the head window (t=0 lands EXACTLY on rest),
+    // the untouched original keyframes between, then the tail window
+    // (t=dur lands EXACTLY on rest). Tracks whose keys end early (held
+    // value) are covered: the original interpolant holds through the tail.
+    for (const t of sampleTimes(0, headEnd)) push(t, eval0.evaluate(t) as Float32Array);
+    for (let i = 0; i < track.times.length; i++) {
+      const t = track.times[i];
+      if (t > headEnd + EPS && t < tailStart - EPS) push(t, track.values.subarray(i * itemSize, (i + 1) * itemSize));
+    }
+    for (const t of sampleTimes(tailStart, dur)) push(t, eval0.evaluate(t) as Float32Array);
+    return isQuat
+      ? new THREE.QuaternionKeyframeTrack(track.name, outT, outV)
+      : new THREE.VectorKeyframeTrack(track.name, outT, outV);
+  });
+  return new THREE.AnimationClip(clip.name, dur, tracks);
+}
+
+/** Bridge every gesture clip onto the idle clip's rest pose (AVA-22). */
+function bridgeClipsToRest(gestures: THREE.AnimationClip[], idle: THREE.AnimationClip): THREE.AnimationClip[] {
+  // Rest pose = the idle clip evaluated at t=0 (near-periodic: t0 == end).
+  const rest = new Map<string, Float32Array>();
+  for (const track of idle.tracks) {
+    const dot = track.name.lastIndexOf(".");
+    rest.set(
+      track.name.slice(0, dot) + "|" + track.name.slice(dot + 1),
+      Float32Array.from(track.createInterpolant().evaluate(0)),
+    );
+  }
+  return gestures.map((clip) => bridgeClipToRest(clip, rest));
+}
+
 /**
  * Plays body clips on a character root. Owns the mixer, the state->clip
  * crossfades and the gesture scheduler; knows nothing about faces or transport.
@@ -215,6 +301,12 @@ export class BodyAnimator {
     this.gestureClips = mapping.gestures
       .map((n) => this.clipByName.get(n))
       .filter((c): c is THREE.AnimationClip => !!c);
+    // AVA-22: import-time rest-pose bridge — gestures start and end where
+    // idle lives (entry crosses ~0 deg; the natural return is carried by the
+    // clip's own authored tail). Pure: gestureClips become new clips.
+    if (this.idleClip && this.gestureClips.length > 0) {
+      this.gestureClips = bridgeClipsToRest(this.gestureClips, this.idleClip);
+    }
 
     // Animated skinned meshes can be wrongly culled by their static bounds.
     root.traverse((o) => {
