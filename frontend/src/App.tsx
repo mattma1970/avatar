@@ -156,7 +156,8 @@ export default function App() {
       }
       const buf = faceBuffer.current;
       hudRef.current?.update(
-        t, buf.length, buf.length ? buf[buf.length - 1].tMs : null, w);
+        t, buf.length, buf.length ? buf[buf.length - 1].tMs : null, w,
+        avatar.bodyPhaseLabel);
       avatar.update(dt, elapsed);
     });
 

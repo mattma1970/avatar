@@ -265,6 +265,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     }
   }
 
+  /** HUD: the named body-animation phase. */
+  get bodyPhaseLabel(): string { return this.body?.phaseLabel ?? "no-body"; }
+
   dispose(): void {
     this.body?.dispose();
     this.object3D.traverse((obj) => {
