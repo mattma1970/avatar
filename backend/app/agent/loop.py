@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import AsyncIterator, Literal
 
 from .llm_client import LLMClient, ToolCall, sentences_from_deltas
@@ -13,11 +13,15 @@ from .tools import ToolExecution, ToolRegistry
 
 @dataclass(frozen=True)
 class AgentOutput:
-    kind: Literal["speech", "tool_timing"]
+    kind: Literal["speech", "tool_timing", "tool_activity"]
     text: str = ""
     segment: Literal["progress", "answer"] = "answer"
     tool_name: str = ""
     duration_ms: float = 0.0
+    call_id: str = ""
+    activity_status: Literal["searching", "complete", "error"] = "searching"
+    query: str = ""
+    results: list[dict[str, str]] = field(default_factory=list)
 
 
 class AgentLoop:
@@ -84,36 +88,58 @@ class AgentLoop:
             refused = requested[remaining:]
             tool_calls_used += len(executable)
 
-            async def run_tools() -> list[ToolExecution]:
-                results = []
-                for call in executable:
-                    results.append(await self.tools.execute(call.name, call.arguments))
-                return results
-
-            task = asyncio.create_task(run_tools())
-            try:
-                if not progress_sent and requested:
-                    progress_sent = True
-                    # The search task is already running while this is
-                    # synthesized and played through the normal TTS path.
+            executions: list[ToolExecution] = []
+            for call in executable:
+                query = self._search_query(call.arguments) \
+                    if call.name == "web_search" else ""
+                if call.name == "web_search":
                     yield AgentOutput(
-                        kind="speech", text=self.progress_text, segment="progress")
-                executions = await task
-            finally:
-                if not task.done():
-                    task.cancel()
+                        kind="tool_activity",
+                        tool_name=call.name,
+                        call_id=call.id,
+                        query=query,
+                        activity_status="searching")
 
-            for call, execution in zip(executable, executions):
+                task = asyncio.create_task(
+                    self.tools.execute(call.name, call.arguments))
+                try:
+                    if not progress_sent and requested:
+                        progress_sent = True
+                        # The tool is already running while this is
+                        # synthesized and played through the normal TTS path.
+                        yield AgentOutput(
+                            kind="speech", text=self.progress_text,
+                            segment="progress")
+                    execution = await task
+                finally:
+                    if not task.done():
+                        task.cancel()
+                executions.append(execution)
+
                 working.append({
                     "role": "tool",
                     "tool_call_id": call.id,
                     "content": json.dumps(execution.result, ensure_ascii=False),
                 })
-                if call.name == "web_search" and execution.duration_ms is not None:
+                if call.name == "web_search":
+                    result_query = execution.result.get("query")
+                    if isinstance(result_query, str) and result_query.strip():
+                        query = result_query.strip()[:500]
+                    results = self._search_results(execution)
                     yield AgentOutput(
-                        kind="tool_timing",
+                        kind="tool_activity",
                         tool_name=call.name,
-                        duration_ms=execution.duration_ms)
+                        call_id=call.id,
+                        query=query,
+                        activity_status=(
+                            "complete" if results and not execution.error
+                            else "error"),
+                        results=results)
+                    if execution.duration_ms is not None:
+                        yield AgentOutput(
+                            kind="tool_timing",
+                            tool_name=call.name,
+                            duration_ms=execution.duration_ms)
 
             if any(execution.error for execution in executions):
                 yield AgentOutput(
@@ -130,3 +156,30 @@ class AgentLoop:
                         "error": "Tool-call limit reached. Answer using the results already available."
                     }),
                 })
+
+    @staticmethod
+    def _search_query(arguments: str) -> str:
+        try:
+            value = json.loads(arguments)
+        except (ValueError, TypeError):
+            return ""
+        query = value.get("query") if isinstance(value, dict) else None
+        return query.strip()[:500] if isinstance(query, str) else ""
+
+    @staticmethod
+    def _search_results(execution: ToolExecution) -> list[dict[str, str]]:
+        if execution.error:
+            return []
+        raw_results = execution.result.get("results")
+        if not isinstance(raw_results, list):
+            return []
+        results = []
+        for item in raw_results[:5]:
+            if not isinstance(item, dict):
+                continue
+            results.append({
+                "title": str(item.get("title") or "")[:240],
+                "url": str(item.get("url") or "")[:2048],
+                "snippet": str(item.get("snippet") or "")[:1200],
+            })
+        return results

@@ -28,6 +28,9 @@ Server -> Client:
   {"type": "agent_text", "utt_id": "...", "text": "..."}  one completed LLM
                                                         sentence (transcript UI)
   {"type": "agent_timing", "utt_id": "...", "tool": "web_search", "duration_ms": 123}
+  {"type": "agent_search", "utt_id": "...", "call_id": "...",
+   "status": "searching"|"complete"|"error", "query": "...",
+   "results": [{"title": "...", "url": "...", "snippet": "..."}]}
   {"type": "end",      "utt_id": "..."}
   {"type": "error",    "message": "..."}
 """
@@ -105,6 +108,18 @@ def agent_timing_msg(utt_id: str, tool: str, duration_ms: float) -> dict[str, An
         "utt_id": utt_id,
         "tool": tool,
         "duration_ms": round(duration_ms, 1),
+    }
+
+
+def agent_search_msg(utt_id: str, call_id: str, status: str, query: str,
+                     results: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    return {
+        "type": "agent_search",
+        "utt_id": utt_id,
+        "call_id": call_id,
+        "status": status,
+        "query": query,
+        "results": results or [],
     }
 
 

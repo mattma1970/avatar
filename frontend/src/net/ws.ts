@@ -9,6 +9,7 @@
  *                      {type:"face", utt_id, frames:[[t_ms, w0..w51], ...]}  (batched)
  *                      {type:"state", state} | {type:"agent_text", utt_id, text}
  *                      {type:"agent_timing", utt_id, tool, duration_ms}
+ *                      {type:"agent_search", utt_id, call_id, status, query, results}
  *                      {type:"end", utt_id} | {type:"error", message}
  *
  * "chat" routes the text through the avatar's LLM: the reply streams back
@@ -19,6 +20,8 @@
  * Face weights `w` are index-aligned to the `shapes` array sent in `begin`
  * (the canonical ARKit 52 list), which keeps frames compact.
  */
+import type { SearchActivityUpdate } from "../searchActivity.mjs";
+
 export interface ServerEvents {
   onBegin?: (uttId: string, sampleRate: number, shapes: string[]) => void;
   onSentence?: (uttId: string, index: number, durationMs: number, audioB64: string,
@@ -27,6 +30,7 @@ export interface ServerEvents {
   onState?: (state: string) => void;
   onAgentText?: (uttId: string, text: string) => void;
   onAgentTiming?: (uttId: string, tool: string, durationMs: number) => void;
+  onAgentSearch?: (activity: SearchActivityUpdate) => void;
   onEnd?: (uttId: string) => void;
   onError?: (message: string) => void;
   onOpen?: () => void;
@@ -77,6 +81,15 @@ export class AvatarSocket {
         case "state": this.handlers.onState?.(msg.state); break;
         case "agent_text": this.handlers.onAgentText?.(msg.utt_id, msg.text); break;
         case "agent_timing": this.handlers.onAgentTiming?.(msg.utt_id, msg.tool, msg.duration_ms); break;
+        case "agent_search":
+          this.handlers.onAgentSearch?.({
+            uttId: msg.utt_id,
+            callId: msg.call_id,
+            status: msg.status,
+            query: msg.query,
+            results: msg.results,
+          });
+          break;
         case "end": this.handlers.onEnd?.(msg.utt_id); break;
         case "error": this.handlers.onError?.(msg.message); break;
       }

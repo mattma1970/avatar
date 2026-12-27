@@ -62,10 +62,17 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(event.kind, event.text, event.segment) for event in output],
             [
+                ("tool_activity", "", "answer"),
                 ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("tool_activity", "", "answer"),
                 ("tool_timing", "", "answer"),
                 ("speech", "It is currently 10 degrees.", "answer"),
             ])
+        self.assertEqual(output[0].call_id, "call-1")
+        self.assertEqual(output[0].activity_status, "searching")
+        self.assertEqual(output[0].query, "current weather")
+        self.assertEqual(output[2].activity_status, "complete")
+        self.assertEqual(output[2].results[0]["title"], "Example")
         followup = llm.calls[1]["messages"]
         self.assertEqual(followup[-2]["tool_calls"][0]["id"], "call-1")
         self.assertEqual(followup[-1]["tool_call_id"], "call-1")
@@ -100,9 +107,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(event.kind, event.text, event.segment) for event in output],
             [
+                ("tool_activity", "", "answer"),
                 ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("tool_activity", "", "answer"),
                 ("speech", "I couldn't verify that with web search just now.", "answer"),
             ])
+        self.assertEqual(output[2].activity_status, "error")
+        self.assertEqual(output[2].query, "current facts")
         self.assertFalse(any(event.kind == "tool_timing" for event in output))
 
 

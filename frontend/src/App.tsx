@@ -5,6 +5,11 @@ import type { AvatarRenderer, FaceFrame } from "./avatar/types";
 import { sampleFrames, lerpWeights } from "./avatar/interpolation";
 import { UtterancePlayer } from "./audio/player";
 import { ChatLatencyTracker } from "./chatLatency.mjs";
+import {
+  safeSearchResultUrl,
+  upsertSearchActivity,
+  type TranscriptEntry,
+} from "./searchActivity.mjs";
 import { AvatarSocket, defaultWsUrl } from "./net/ws";
 import { STATE_META, type AgentState } from "./state/status";
 import { createFaceHud, type FaceHud } from "./debug/hud";
@@ -149,9 +154,7 @@ export default function App() {
   // running transcript, and push-to-talk state.
   const [mode, setMode] = useState<"chat" | "say">(
     () => (recall("composer.mode") === "say" ? "say" : "chat"));
-  const [transcript, setTranscript] = useState<
-    Array<{ role: "user" | "assistant"; utt?: string; text: string }>
-  >([]);
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
@@ -447,6 +450,10 @@ export default function App() {
           setSearchDurationMs(timing.webSearchMs);
         }
       },
+      onAgentSearch: (activity) => {
+        if (activity.uttId !== uttRef.current) return;
+        setTranscript((entries) => upsertSearchActivity(entries, activity));
+      },
       onEnd: (utt) => {
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
         playerRef.current?.finish();
@@ -680,10 +687,55 @@ export default function App() {
       {(transcript.length > 0 || interim) && (
         <div className="transcript" ref={transcriptRef}>
           {transcript.map((e, i) => (
-            <div key={i} className={`t-entry ${e.role}`}>
-              <span className="t-who">{e.role === "user" ? "You" : "Avatar"}</span>
-              {e.text}
-            </div>
+            e.role === "search" ? (
+              <details
+                key={`search-${e.callId}`}
+                className={`t-entry search-activity ${e.status}`}
+              >
+                <summary>
+                  <span className="search-indicator" aria-hidden="true">
+                    {e.status === "searching" ? "…" : e.status === "complete" ? "✓" : "!"}
+                  </span>
+                  {e.status === "searching"
+                    ? "Searching the web"
+                    : e.status === "complete"
+                      ? "Web search results"
+                      : "Web search unavailable"}
+                </summary>
+                <div className="search-query">
+                  <span className="search-label">Query</span>
+                  <div>{e.query || "No valid query was provided."}</div>
+                </div>
+                {e.status === "searching" && (
+                  <div className="search-wait">Searching public web sources…</div>
+                )}
+                {e.status === "error" && (
+                  <div className="search-wait">Search did not return usable results.</div>
+                )}
+                {e.results.length > 0 && (
+                  <ul className="search-results">
+                    {e.results.map((result, resultIndex) => {
+                      const href = safeSearchResultUrl(result.url);
+                      return (
+                        <li key={`${e.callId}-${resultIndex}`}>
+                          {href
+                            ? <a href={href} target="_blank" rel="noopener noreferrer">
+                              {result.title || href}
+                            </a>
+                            : <span>{result.title || result.url || "Untitled result"}</span>}
+                          {result.snippet && <p>{result.snippet}</p>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </details>
+            ) : (
+              <div key={`message-${i}`} className={`t-entry ${e.role}`}>
+                <span className="t-who">{e.role === "user" ? "You" : "Avatar"}</span>
+                {e.text}
+              </div>
+            )
           ))}
           {interim && (
             <div className="t-entry user interim">
