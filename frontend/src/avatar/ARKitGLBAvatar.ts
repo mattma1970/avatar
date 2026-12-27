@@ -263,7 +263,33 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       rot.rotation.y += piv.yaw;
       rot.rotation.x -= piv.pitch;
     }
+
+    // AVA-22 head telemetry: per-frame world-rotation delta of the Head
+    // bone, ring-buffered; anomalous frames (> 0.5 deg, ~10x idle baseline)
+    // log to the console with phase + recent context, so browser-only
+    // gesture-return artifacts can be captured exactly. Remove once the
+    // gesture-return quality is signed off.
+    if (this.teleHead) {
+      const q = this.teleHead.getWorldQuaternion(this.teleQ);
+      const deg = THREE.MathUtils.radToDeg(q.angleTo(this.telePrev));
+      this.teleRing.push(deg);
+      if (this.teleRing.length > 180) this.teleRing.shift();
+      if (deg > 0.5) {
+        const tail = this.teleRing.slice(-12).map((d) => d.toFixed(2)).join(", ");
+        console.log(`[head-telemetry] ${deg.toFixed(2)}°/f @ ${elapsed.toFixed(2)}s (${this.body?.phase ?? "no-body"}) recent: [${tail}]`);
+      }
+      this.telePrev.copy(q);
+    } else {
+      this.teleHead = this.object3D.getObjectByName("Head") ?? null;
+      if (this.teleHead) this.telePrev.copy(this.teleHead.getWorldQuaternion(this.teleQ));
+    }
   }
+
+  // Telemetry state (see the update-tail block above).
+  private teleHead: THREE.Object3D | null = null;
+  private telePrev = new THREE.Quaternion();
+  private teleRing: number[] = [];
+  private teleQ = new THREE.Quaternion();
 
   dispose(): void {
     this.body?.dispose();

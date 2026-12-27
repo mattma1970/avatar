@@ -319,6 +319,13 @@ export class BodyAnimator {
 
   get active(): boolean { return !!this.idleClip; }
 
+  /** Diagnostic: which body-animation phase is active (head telemetry). */
+  get phase(): "gesture" | "settle" | "loop" {
+    if (this.gesture) return "gesture";
+    if (this.exitBlend) return "settle";
+    return "loop";
+  }
+
   setState(state: AvatarState): void {
     if (state === this.state) return;
     this.state = state;
