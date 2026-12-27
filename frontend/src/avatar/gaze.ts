@@ -65,6 +65,7 @@ const HEAD_YAW_MAX = 14, HEAD_PITCH_MAX = 10;
 const EYE_YAW_MAX = 28, EYE_PITCH_MAX = 22;
 const MORPH_RANGE_DEG = 20;   // assumed eyeLook weight-1.0 angle (rig-dependent)
 const THINK_YAW = 34, THINK_PITCH = -12; // look-away while the LLM thinks
+const HEAD_GAZE_RATE = 4;     // smooth camera correction over ~250 ms; clips move the eyes
 
 export type GazeMode = "bones" | "eyesOnly" | "morphs" | "pivot";
 
@@ -77,6 +78,8 @@ export class GazeController {
   private eyeL: THREE.Object3D | null = null;
   private eyeR: THREE.Object3D | null = null;
   private head: THREE.Object3D | null = null;
+  private headAutoYaw = 0;
+  private headAutoPitch = 0;
   private fwdL = new THREE.Vector3(0, 0, 1);
   private fwdR = new THREE.Vector3(0, 0, 1);
 
@@ -168,7 +171,7 @@ export class GazeController {
 
   update(dt: number, elapsed: number, state: AvatarState): void {
     this.updateMicroLife(dt, elapsed, state);
-    if (this.mode === "bones" || this.mode === "eyesOnly") this.updateBones(state);
+    if (this.mode === "bones" || this.mode === "eyesOnly") this.updateBones(dt, state);
     else this.updateFallback(state);
   }
 
@@ -212,7 +215,7 @@ export class GazeController {
   }
 
   // ---- bone path --------------------------------------------------------------
-  private updateBones(state: AvatarState): void {
+  private updateBones(dt: number, state: AvatarState): void {
     const auto = this.cfg.auto && !!this.camera;
     const eyeR = this.eyeR!;
     const eyeL = this.eyeL!;
@@ -241,8 +244,18 @@ export class GazeController {
     const errYaw = auto ? wrap180(dYaw - curYaw) : 0;
     const errPitch = auto ? dPitch - curPitch : 0;
     if (this.head) {
-      const hYaw = clamp(this.cfg.headYaw + HEAD_GAIN * errYaw, -HEAD_YAW_MAX, HEAD_YAW_MAX);
-      const hPitch = clamp(this.cfg.headPitch + HEAD_GAIN * errPitch, -HEAD_PITCH_MAX, HEAD_PITCH_MAX);
+      // Body clips can change their authored eye direction abruptly at a
+      // gesture/idle handoff. Applying the full camera error as a head
+      // rotation in one frame makes the gaze layer visibly counter-steer
+      // the clip, even when the underlying head track is continuous. Smooth
+      // just the automatic component; manual offsets remain immediate.
+      const rate = 1 - Math.exp(-HEAD_GAZE_RATE * dt);
+      const targetYaw = auto ? HEAD_GAIN * errYaw : 0;
+      const targetPitch = auto ? HEAD_GAIN * errPitch : 0;
+      this.headAutoYaw += (targetYaw - this.headAutoYaw) * rate;
+      this.headAutoPitch += (targetPitch - this.headAutoPitch) * rate;
+      const hYaw = clamp(this.cfg.headYaw + this.headAutoYaw, -HEAD_YAW_MAX, HEAD_YAW_MAX);
+      const hPitch = clamp(this.cfg.headPitch + this.headAutoPitch, -HEAD_PITCH_MAX, HEAD_PITCH_MAX);
       this.applyWorldAdditive(this.head, hYaw, hPitch);
     } else {
       // No head bone: manual head offset + auto fraction go to the pivot.

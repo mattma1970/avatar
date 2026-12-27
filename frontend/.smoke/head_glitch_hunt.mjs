@@ -85,7 +85,7 @@ camera.position.fromArray(CAM_POSES[CAM] ?? CAM_POSES.home);
 root.position.y += (1.47 - 1.71);
 const gaze = new GazeController(root, []);
 gaze.setCamera(camera);
-gaze.setConfig({ auto: true, headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0 });
+gaze.setConfig({ auto: process.argv[5] !== "nogaze", headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0 });
 
 // --- per-frame trace ------------------------------------------------------------
 const dt = 1 / 60;
@@ -130,6 +130,8 @@ const stepFrame = () => {
     sac: gaze.sYaw, sacNext: gaze.sacNext, sacHold: gaze.sacHold,
     preQ, postQ: head.quaternion.clone(),
     gesture: !!animator.gesture, settle: !!animator.exitBlend,
+    actions: [...animator.actions.values()].filter((a) => a.isRunning() || a.getEffectiveWeight() > 0.001)
+      .map((a) => `${a.getClip().name}@${a.time.toFixed(3)} w${a.getEffectiveWeight().toFixed(3)}${a.paused ? "P" : ""}`),
   });
   T += dt;
 };
@@ -193,6 +195,7 @@ for (let i = from; i <= to; i++) {
   const f = frames[i];
   const mark = f.headLocalDeg > 1.5 ? "  <<<" : "";
   console.log(`  f${i} t=${f.t.toFixed(3)} ${f.gesture ? "G" : "."}${f.settle ? "S" : "."} | obs ${f.headLocalDeg.toFixed(2).padStart(5)} | mix ${f.mixerHead.toFixed(2).padStart(5)} | gaze ${f.gazeHead.toFixed(2).padStart(5)} | eyeYaw ${f.eyeYaw.toFixed(1).padStart(6)} eyePitch ${f.eyePitch.toFixed(1).padStart(6)} | innW ${f.innW.toFixed(3)} outW ${f.outW.toFixed(3)} innT ${f.innT.toFixed(3)} | sac ${f.sac.toFixed(1)} next ${f.sacNext.toFixed(2)} hold ${f.sacHold.toFixed(2)}${mark}`);
+  if (f.actions.length > 1 || i >= endIdx && i <= endIdx + 6) console.log(`    actions: ${f.actions.join(" | ")}`);
 }
 
 // hard evidence gate (telemetry-parity threshold 0.5 deg/frame, ~10x the
