@@ -156,20 +156,21 @@ const GESTURE_GAP = [15, 35]; // seconds in idle/listening before a gesture
 // TWIN (a clone); near the loop end the outgoing twin fades out while the
 // incoming twin fades in from t=0, blending the discontinuity away.
 const LOOP_XFADE = 0.25;      // seconds of twin crossfade at the wrap
-// Gesture exits (AVA-21): the gesture clips and the idle clip do not share
-// a rest pose (~580° summed offset, mostly hands/fingers — measured on the
-// Matt rig), and clampWhenFinished freezes the gesture at its final frame.
-// A plain fadeOut over STATE_FADE crosses that gap at constant velocity
-// from a motionless pose (~1450°/s — 3.4x the slowest gesture's own peak).
-// The natural-completion exit instead settles over GESTURE_EXIT with a
-// smoothstep weight curve (zero velocity at both seams), driven by manual
-// per-frame weights — fadeIn/fadeOut schedule LINEAR interpolants, which
-// would both fight the manual weights and keep the constant-velocity read.
-// Interrupts (speak/think) still snap: the settle compresses to a quick
-// linear catch-up, preserving the instant-barge-in feel.
-const GESTURE_EXIT = 1.2;     // seconds for the eased gesture -> idle settle
+// Gesture exits (AVA-21/22): with the rest-pose bridge in place, a gesture's
+// end pose sits within ~0.5 deg of the idle rest — the natural-completion
+// exit is a plain SLOW crossfade (GESTURE_EXIT) via fadeIn/fadeOut
+// interpolants. Interpolants specifically (not manual setEffectiveWeight):
+// they are the weight machinery the mixer honors — a manual-weight settle
+// let the incoming twin's OPENING SPIKE through at full strength (Still's
+// first ~3 keyframes carry a ~1 deg out-and-back head/eye excursion — the
+// same "first keyframe spike" behind the old loop-wrap glitch), which read
+// as a few-frame head glitch right at the end of the return (PR #4 review).
+// Interpolants ramp the twin from true zero, hiding the spike entirely.
+// Interrupts (speak/think) still snap: the interpolants are swapped for
+// fast ones (the endpoint jump is bounded by the ~0.5 deg post-bridge gap).
+const GESTURE_EXIT = 1.2;     // seconds for the slow gesture -> idle crossfade
 const EXIT_SNAP = 0.25;       // seconds for the interrupt catch-up
-/** Smoothstep: zero slope at both ends — the settle shape. */
+/** Smoothstep: zero slope at both ends — the bridge warp shape. */
 const easeInOut = (t: number) => t * t * (3 - 2 * t);
 
 // Rest-pose bridges (AVA-22): the RPM gesture packs and the idle clip do NOT
@@ -275,13 +276,12 @@ export class BodyAnimator {
   private gestureCap = 0;
   private nextGestureIn = BodyAnimator.gapDelay();
   private state: AvatarState = "idle";
-  // Active gesture-exit settle (null outside one): manual per-frame weights
-  // blend the outgoing (clamped) gesture out while the loop clip blends in.
-  // mode "ease" is the natural settle; "linear" is the interrupt catch-up
-  // from the already-reached weight w0 (snapExitBlend).
+  // Active gesture-exit crossfade (null outside one): the weights are mixer
+  // fadeIn/fadeOut interpolants; this struct only tracks WHEN to finish and
+  // how to compress on interrupt (snapExitBlend).
   private exitBlend: {
     out: THREE.AnimationAction; inn: THREE.AnimationAction;
-    elapsed: number; w0: number; dur: number; mode: "ease" | "linear";
+    elapsed: number; dur: number;
   } | null = null;
   // Seamless-loop bookkeeping (see LOOP_XFADE): twin clones per looping
   // clip, which twin is up, and every live action of the current state clip
@@ -433,14 +433,17 @@ export class BodyAnimator {
     const outgoing = this.gesture;
     this.gesture = null;
     if (outgoing && fade >= GESTURE_EXIT) {
-      // Natural completion (or cap): an EASED settle into the loop clip.
-      // Manual per-frame weights (see GESTURE_EXIT) — a constant-velocity
-      // fadeOut from the clamped pose is the rigid snap-back AVA-21 fixes.
+      // Natural completion (or cap): slow interpolant crossfade back into
+      // the loop. Post-bridge the pose gap is ~0.5 deg — a plain linear
+      // fade over GESTURE_EXIT is imperceptible, and fadeIn/fadeOut are the
+      // weight machinery the mixer honors (see the GESTURE_EXIT comment).
       outgoing.stopFading();
       outgoing.setEffectiveWeight(1);
       const inn = this.playLoopUnfaded();
       if (inn) {
-        this.exitBlend = { out: outgoing, inn, elapsed: 0, w0: 0, dur: GESTURE_EXIT, mode: "ease" };
+        outgoing.fadeOut(GESTURE_EXIT);
+        inn.fadeIn(GESTURE_EXIT);
+        this.exitBlend = { out: outgoing, inn, elapsed: 0, dur: GESTURE_EXIT };
       } else {
         outgoing.fadeOut(STATE_FADE); // no loop clip to settle into (defensive)
       }
@@ -449,17 +452,11 @@ export class BodyAnimator {
     }
   }
 
-  /** Per-frame weights for the exit settle. Manual — fadeIn/fadeOut schedule
-   *  linear interpolants that would overwrite these every mixer update. */
+  /** Settle clock — the weights are mixer interpolants; finish on time. */
   private tickExitBlend(dt: number): void {
     const e = this.exitBlend!;
     e.elapsed += dt;
-    const w = e.mode === "ease"
-      ? easeInOut(Math.min(1, e.elapsed / e.dur))
-      : e.w0 + (1 - e.w0) * Math.min(1, e.elapsed / e.dur);
-    e.out.setEffectiveWeight(1 - w);
-    e.inn.setEffectiveWeight(w);
-    if (w >= 1) this.finishExitBlend();
+    if (e.elapsed >= e.dur) this.finishExitBlend();
   }
 
   /** Settle done: retire the gesture action, hand the loop clip full
@@ -469,31 +466,35 @@ export class BodyAnimator {
     const e = this.exitBlend!;
     this.exitBlend = null;
     e.out.stop();
-    // CRITICAL: restore the BASE weight. The settle's last tick left it at
-    // ~0, and fadeIn() on the clip's next use MULTIPLIES the base by its
-    // 0->1 ramp — a poisoned base made every later gesture invisible
-    // (frozen rest-pose body), and the setEffectiveWeight(1) at the next
-    // settle's start then snapped 0->1 in a single frame (measured
-    // 1992 deg/frame) — which the gaze layer's additive-over-mixer head
-    // writes turned into a violent runaway spin (PR #3 review bug).
+    // CRITICAL: restore the BASE weight. fadeIn() on the clip's next use
+    // MULTIPLIES the base by its 0->1 ramp — a poisoned base made every
+    // later gesture invisible and snapped 0->1 at the next settle (the
+    // PR #3 review bug). stop() does not restore it; reset() neither.
     e.out.setEffectiveWeight(1);
+    e.inn.stopFading();
     e.inn.setEffectiveWeight(1);
     this.playState(STATE_FADE);
   }
 
-  /** Interrupt mid-settle: keep the blend but compress it to a quick linear
-   *  finish from the weight already reached — barge-in stays snappy without
-   *  the weight pop a hard cancel would cause. */
+  /** Interrupt mid-settle: swap the interpolants for fast ones. The
+   *  endpoints jump to their fixed values, but post-bridge that jump is
+   *  bounded by the ~0.5 deg pose gap — invisible; barge-in stays snappy. */
   private snapExitBlend(): void {
     const e = this.exitBlend!;
-    const w = e.mode === "ease"
-      ? easeInOut(Math.min(1, e.elapsed / e.dur))
-      : e.w0 + (1 - e.w0) * Math.min(1, e.elapsed / e.dur);
-    this.exitBlend = { out: e.out, inn: e.inn, elapsed: 0, w0: w, dur: EXIT_SNAP, mode: "linear" };
+    e.out.stopFading();
+    e.out.fadeOut(EXIT_SNAP);
+    e.inn.stopFading();
+    e.inn.fadeIn(EXIT_SNAP);
+    e.elapsed = 0;
+    e.dur = EXIT_SNAP;
   }
 
-  /** Start the state's loop clip at weight 0 with NO fades — the exit
-   *  settle drives its weight manually. Returns the action, or null. */
+  /** Start the state's loop clip with NO fades — the caller crossfades it
+   *  (fadeIn) and returns the action, or null. NB: never setEffectiveWeight
+   *  here — that sets the BASE weight, and fadeIn MULTIPLIES the base by
+   *  its 0->1 ramp (a zero base = an action that can never fade in; the
+   *  mixer then falls back to the bind pose — measured as a 1774 deg/frame
+   *  snap). fadeIn alone starts the action from true zero safely. */
   private playLoopUnfaded(): THREE.AnimationAction | null {
     const clip = this.state === "thinking" ? this.thinkingClip : this.idleClip;
     if (!clip) return null;
@@ -506,7 +507,7 @@ export class BodyAnimator {
     this.loopActions.clear();
     this.currentLoopClip = clip;
     next.stopFading();
-    next.reset().play().setEffectiveWeight(0);
+    next.reset().play();
     this.loopActions.add(next);
     this.current = next;
     return next;

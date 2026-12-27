@@ -194,7 +194,10 @@ for (let cycle = 1; cycle <= 3; cycle++) {
   chk(m.bodyPeak >= Math.max(1.0, baseline), `${m.label}: INVISIBLE gesture (bodyPeak ${m.bodyPeak.toFixed(2)})`);
   chk(m.settleDur >= 0.8, `${m.label}: settle ${m.settleDur.toFixed(2)}s < 0.8s (AVA-21 AC, cap path)`);
   chk(m.exitPeak <= 40, `${m.label}: explosion ${m.exitPeak.toFixed(2)} > 40 deg/frame`);
-  chk(m.seamA <= 4 && m.seamB <= 4, `${m.label}: seams ${m.seamA.toFixed(2)}/${m.seamB.toFixed(2)} > 4`);
+  // seam bound 8 (not the natural path's 4): a MID-MOTION linear crossfade
+  // carries a bounded one-frame step at ~half the ongoing motion; 8 still
+  // catches the constant-glide (24.9) and explosion (1774+) bug classes.
+  chk(m.seamA <= 8 && m.seamB <= 8, `${m.label}: seams ${m.seamA.toFixed(2)}/${m.seamB.toFixed(2)} > 8`);
 }
 
 function runGestureCycleLabel(label, cap) { return runCycle(label, cap); }
