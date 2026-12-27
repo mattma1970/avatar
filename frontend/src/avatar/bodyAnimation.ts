@@ -319,34 +319,12 @@ export class BodyAnimator {
 
   get active(): boolean { return !!this.idleClip; }
 
-  /** Diagnostic: which body-animation phase is active (head telemetry). */
-  get phase(): "gesture" | "settle" | "loop" {
-    if (this.gesture) return "gesture";
-    if (this.exitBlend) return "settle";
-    return "loop";
-  }
-
-  /** Diagnostic: the named body phase for the HUD ("gesture:ArmStretch",
+  /** Named body phase for the HUD ("gesture:ArmStretch",
    *  "settle:ArmStretch→Still", "loop:Still"). */
   get phaseLabel(): string {
     if (this.gesture) return `gesture:${this.gesture.getClip().name}`;
     if (this.exitBlend) return `settle:${this.exitBlend.out.getClip().name}→${this.currentLoopClip?.name ?? "?"}`;
     return `loop:${this.currentLoopClip?.name ?? "-"}`;
-  }
-
-  /** Diagnostic: active action times/weights for head-glitch telemetry. */
-  get diagnosticState(): string {
-    const describe = (a: THREE.AnimationAction): string =>
-      `${a.getClip().name}@${a.time.toFixed(3)}s/w${a.getEffectiveWeight().toFixed(3)}`;
-    const live = [...this.actions.values()]
-      .filter((a) => a.isRunning() || a.getEffectiveWeight() > 0.001)
-      .map(describe);
-    if (this.exitBlend) {
-      const e = this.exitBlend;
-      return `${describe(e.out)} → ${describe(e.inn)} ` +
-        `(${e.elapsed.toFixed(3)}/${e.dur.toFixed(3)}s); live=[${live.join(", ")}]`;
-    }
-    return `live=[${live.join(", ") || "no-action"}]`;
   }
 
   setState(state: AvatarState): void {

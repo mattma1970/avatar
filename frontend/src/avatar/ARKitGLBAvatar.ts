@@ -222,7 +222,6 @@ export class ARKitGLBAvatar implements AvatarRenderer {
 
     // 1. Body clips write bone locals (absolute, per frame).
     this.body?.update(dt);
-    if (this.teleHead) this.teleMixerFrame.copy(this.teleHead.quaternion);
 
     // 2. Gaze solves ON TOP of the fresh clip values (additive, world-space):
     //    eye contact with the camera + manual resting offsets. In morph
@@ -264,78 +263,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       rot.rotation.y += piv.yaw;
       rot.rotation.x -= piv.pitch;
     }
-
-    // AVA-22 head telemetry: per-frame world-rotation delta of the Head
-    // bone, ring-buffered; anomalous frames (> 0.5 deg, ~10x idle baseline)
-    // log to the console with named phase, frame dt + recent context, so
-    // browser-only gesture-return artifacts can be captured exactly. Phase
-    // transitions also log by name so spikes self-identify their gesture.
-    // Remove once the gesture-return quality is signed off.
-    const phaseLabel = this.body?.phaseLabel ?? "no-body";
-    if (phaseLabel !== this.teleLastPhase) {
-      console.log(`[body] ${phaseLabel}`);
-      this.teleLastPhase = phaseLabel;
-    }
-    if (this.teleHead) {
-      const q = this.teleHead.getWorldQuaternion(this.teleQ);
-      const deg = THREE.MathUtils.radToDeg(q.angleTo(this.telePrev));
-      this.teleRing.push(deg);
-      if (this.teleRing.length > 180) this.teleRing.shift();
-      const localDeltas = this.teleChain.map(({ node, previous }) => {
-        const localDeg = THREE.MathUtils.radToDeg(node.quaternion.angleTo(previous));
-        previous.copy(node.quaternion);
-        return `${node.name || "unnamed"}:${localDeg.toFixed(2)}°`;
-      });
-      if (deg > 0.5) {
-        const tail = this.teleRing.slice(-12).map((d) => d.toFixed(2)).join(", ");
-        const degPerSecond = dt > 0 ? deg / dt : 0;
-        const mixerLocalDeg = this.teleMixerReady
-          ? THREE.MathUtils.radToDeg(this.teleMixerPrev.angleTo(this.teleMixerFrame))
-          : 0;
-        const gazeWriteDeg = THREE.MathUtils.radToDeg(
-          this.teleMixerFrame.angleTo(this.teleHead.quaternion));
-        console.log(
-          `[head-telemetry] ${deg.toFixed(2)}°/f ` +
-          `(${degPerSecond.toFixed(1)}°/s; dt=${(dt * 1000).toFixed(1)}ms) ` +
-          `@ ${elapsed.toFixed(2)}s (${phaseLabel}) ` +
-          `mixer-head-local: ${mixerLocalDeg.toFixed(2)}°; ` +
-          `gaze-write: ${gazeWriteDeg.toFixed(2)}°; ` +
-          `chain-local: [${localDeltas.join(", ")}] ` +
-          `actions: ${this.body?.diagnosticState ?? "no-body"} ` +
-          `recent: [${tail}]`,
-        );
-      }
-      this.telePrev.copy(q);
-      this.teleMixerPrev.copy(this.teleMixerFrame);
-      this.teleMixerReady = true;
-    } else {
-      this.teleHead = this.object3D.getObjectByName("Head") ?? null;
-      if (this.teleHead) {
-        this.telePrev.copy(this.teleHead.getWorldQuaternion(this.teleQ));
-        this.teleMixerFrame.copy(this.teleHead.quaternion);
-        this.teleMixerPrev.copy(this.teleMixerFrame);
-        this.teleMixerReady = true;
-        for (let node: THREE.Object3D | null = this.teleHead;
-             node && node !== this.object3D;
-             node = node.parent) {
-          this.teleChain.push({ node, previous: node.quaternion.clone() });
-        }
-      }
-    }
   }
 
-  // Telemetry state (see the update-tail block above).
-  private teleHead: THREE.Object3D | null = null;
-  private teleChain: Array<{ node: THREE.Object3D; previous: THREE.Quaternion }> = [];
-  private teleMixerFrame = new THREE.Quaternion();
-  private teleMixerPrev = new THREE.Quaternion();
-  private teleMixerReady = false;
-  private telePrev = new THREE.Quaternion();
-  private teleRing: number[] = [];
-  private teleQ = new THREE.Quaternion();
-  private teleLastPhase = "";
-
-  /** HUD diagnostic: the named body-animation phase. */
+  /** HUD: the named body-animation phase. */
   get bodyPhaseLabel(): string { return this.body?.phaseLabel ?? "no-body"; }
 
   dispose(): void {
