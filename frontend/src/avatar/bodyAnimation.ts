@@ -368,6 +368,8 @@ export class BodyAnimator {
     // Freeze on the previous bridged tail sample and begin the normal exit
     // crossfade BEFORE the mixer evaluates the exact duration endpoint. This
     // keeps a bad final runtime sample from being written at full weight.
+    // Keep this guard for every added gesture; see characters/README.md and
+    // .smoke/head_glitch_hunt.mjs (regression: AfroMale DwarfIdle/HeadNod).
     if (this.gesture && this.gesture.isRunning()
         && this.gesture.time + dt >= this.gesture.getClip().duration - 1e-6) {
       this.gesture.paused = true;
