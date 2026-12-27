@@ -88,7 +88,7 @@ gaze.setCamera(camera);
 gaze.setConfig({ auto: process.argv[5] !== "nogaze", headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0 });
 
 // --- per-frame trace ------------------------------------------------------------
-const dt = 1 / 60;
+const dt = Number(process.argv[6] ?? 1 / 60);
 let T = 0;
 const bones = [];
 root.traverse((o) => { if (o.isBone) bones.push(o); });
@@ -136,7 +136,7 @@ const stepFrame = () => {
   T += dt;
 };
 
-for (let i = 0; i < 1.5 * 60; i++) stepFrame(); // warm-up idle + gaze settle
+for (let i = 0; i < Math.ceil(1.5 / dt); i++) stepFrame(); // warm-up idle + gaze settle
 
 // pristine bind pose of the head (the rig's GLB node rotation, pre-animation)
 const bindHeadQ = head.quaternion.clone();
@@ -156,7 +156,7 @@ const stillHeadAt = (t) => sampleHead(clipStill, t);
 const clipRawNeck = rebound.find((c) => c.name === GESTURE);
 
 animator.startGesture();
-const traceLen = Math.ceil((animator.gestureClips[0].duration + 6) * 60);
+const traceLen = Math.ceil((animator.gestureClips[0].duration + 6) / dt);
 for (let i = 0; i < traceLen; i++) stepFrame(); // gesture + return + settle + idle
 
 // --- mechanism identification: what is the mixer actually writing? -----------
@@ -180,7 +180,8 @@ const settleEndIdx = frames.map((f) => f.settle).lastIndexOf(true);
 console.log(`[cam=${CAM}] gesture ends at frame ${endIdx} (t=${frames[endIdx].t.toFixed(2)}s); settle ends at frame ${settleEndIdx}`);
 
 // print the trace around the return's end: last 1.0s of clip + settle + 0.5s
-const from = Math.max(0, endIdx - 60), to = Math.min(frames.length - 1, settleEndIdx + 30);
+const from = Math.max(0, endIdx - Math.ceil(1 / dt));
+const to = Math.min(frames.length - 1, settleEndIdx + Math.ceil(0.5 / dt));
 let maxHead = 0, maxHeadAt = -1;
 let maxHeadWorld = 0, maxHeadWorldAt = -1;
 for (let i = from; i <= to; i++) {

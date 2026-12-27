@@ -266,9 +266,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
 
     // AVA-22 head telemetry: per-frame world-rotation delta of the Head
     // bone, ring-buffered; anomalous frames (> 0.5 deg, ~10x idle baseline)
-    // log to the console with phase + recent context, so browser-only
-    // gesture-return artifacts can be captured exactly. Phase TRANSITIONS
-    // also log (named) so telemetry spikes self-identify their gesture.
+    // log to the console with named phase, frame dt + recent context, so
+    // browser-only gesture-return artifacts can be captured exactly. Phase
+    // transitions also log by name so spikes self-identify their gesture.
     // Remove once the gesture-return quality is signed off.
     const phaseLabel = this.body?.phaseLabel ?? "no-body";
     if (phaseLabel !== this.teleLastPhase) {
@@ -282,7 +282,12 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       if (this.teleRing.length > 180) this.teleRing.shift();
       if (deg > 0.5) {
         const tail = this.teleRing.slice(-12).map((d) => d.toFixed(2)).join(", ");
-        console.log(`[head-telemetry] ${deg.toFixed(2)}°/f @ ${elapsed.toFixed(2)}s (${this.body?.phase ?? "no-body"}) recent: [${tail}]`);
+        const degPerSecond = dt > 0 ? deg / dt : 0;
+        console.log(
+          `[head-telemetry] ${deg.toFixed(2)}°/f ` +
+          `(${degPerSecond.toFixed(1)}°/s; dt=${(dt * 1000).toFixed(1)}ms) ` +
+          `@ ${elapsed.toFixed(2)}s (${phaseLabel}) recent: [${tail}]`,
+        );
       }
       this.telePrev.copy(q);
     } else {
