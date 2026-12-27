@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import uuid
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Literal
 
@@ -39,6 +41,68 @@ class AgentLoop:
         working = [dict(message) for message in messages]
         tool_calls_used = 0
         progress_sent = False
+
+        explicit_query = self._explicit_search_query(working)
+        if explicit_query:
+            call = ToolCall(
+                id=f"call_{uuid.uuid4().hex}",
+                name="web_search",
+                arguments=json.dumps({"query": explicit_query}),
+            )
+            tool_calls_used = 1
+            working.append({
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": call.arguments,
+                    },
+                }],
+            })
+            yield AgentOutput(
+                kind="tool_activity",
+                tool_name=call.name,
+                call_id=call.id,
+                query=explicit_query,
+                activity_status="searching")
+            task = asyncio.create_task(
+                self.tools.execute(call.name, call.arguments))
+            try:
+                progress_sent = True
+                yield AgentOutput(
+                    kind="speech", text=self.progress_text, segment="progress")
+                execution = await task
+            finally:
+                if not task.done():
+                    task.cancel()
+            working.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(execution.result, ensure_ascii=False),
+            })
+            results = self._search_results(execution)
+            yield AgentOutput(
+                kind="tool_activity",
+                tool_name=call.name,
+                call_id=call.id,
+                query=explicit_query,
+                activity_status=(
+                    "complete" if results and not execution.error else "error"),
+                results=results)
+            if execution.duration_ms is not None:
+                yield AgentOutput(
+                    kind="tool_timing",
+                    tool_name=call.name,
+                    duration_ms=execution.duration_ms)
+            if execution.error:
+                yield AgentOutput(
+                    kind="speech",
+                    text="I couldn't verify that with web search just now.",
+                    segment="answer")
+                return
 
         while True:
             response_tools = self.tools.schemas if tool_calls_used < self.max_tool_calls else None
@@ -183,3 +247,55 @@ class AgentLoop:
                 "snippet": str(item.get("snippet") or "")[:1200],
             })
         return results
+
+    @staticmethod
+    def _explicit_search_query(messages: list[dict]) -> str | None:
+        user_text = next(
+            (message.get("content") for message in reversed(messages)
+             if message.get("role") == "user"),
+            None,
+        )
+        if not isinstance(user_text, str):
+            return None
+        text = user_text.strip()
+        if re.search(
+                r"\b(?:do not|don't|never)\s+(?:search|look\s+up|find)\b",
+                text, re.IGNORECASE):
+            return None
+        if re.search(
+                r"^\s*(?:do you have|are you able|can you access)\b",
+                text, re.IGNORECASE):
+            return None
+        if re.match(
+                r"^\s*(?:did|have|had)\s+you\s+(?:already\s+)?"
+                r"(?:search|look\s+up|find)\b",
+                text, re.IGNORECASE):
+            return None
+
+        marker = re.search(
+            r"\b(?:search\s+(?:the\s+)?(?:web|internet|online)|"
+            r"web\s+search|search\s+for|look\s+up)\b",
+            text,
+            re.IGNORECASE,
+        )
+        if not marker:
+            return None
+        query = text[marker.end():]
+        query = re.sub(r"^\s*(?:for|about|on)\b\s*", "", query,
+                       flags=re.IGNORECASE)
+        query = re.sub(
+            r"^\s*(?:and|then)\s+(?:tell me|summari[sz]e|give me|report)\b"
+            r"(?:\s+what you find)?\s*(?:about|on|for)?\s*",
+            "",
+            query,
+            flags=re.IGNORECASE,
+        )
+        query = re.sub(
+            r"\s+(?:(?:and|then)\s+)?"
+            r"(?:summari[sz]e|tell me|give me|report|explain)\b.*$",
+            "",
+            query,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        query = query.strip(" \t\r\n:,-.!?\"'")
+        return query[:500] or None

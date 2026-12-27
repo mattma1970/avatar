@@ -32,6 +32,86 @@ class FakeLLM:
 
 
 class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explicit_search_request_forces_tool_before_llm_answer(self):
+        tool = FakeTool()
+        llm = FakeLLM([[LLMEvent(kind="text", text="Here is the summary.")]])
+        loop = AgentLoop(llm, ToolRegistry([tool]))
+
+        output = [event async for event in loop.stream([
+            {
+                "role": "user",
+                "content": (
+                    "Search the web for the latest public NASA Artemis update "
+                    "and summarize what you find."
+                ),
+            },
+        ])]
+
+        self.assertEqual(
+            tool.calls,
+            [{"query": "the latest public NASA Artemis update"}],
+        )
+        self.assertEqual(
+            [(event.kind, event.text, event.segment) for event in output],
+            [
+                ("tool_activity", "", "answer"),
+                ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("tool_activity", "", "answer"),
+                ("tool_timing", "", "answer"),
+                ("speech", "Here is the summary.", "answer"),
+            ],
+        )
+        self.assertEqual(output[0].activity_status, "searching")
+        self.assertEqual(output[0].query, "the latest public NASA Artemis update")
+        self.assertEqual(output[1].segment, "progress")
+        self.assertEqual(output[2].activity_status, "complete")
+        self.assertEqual(len(llm.calls), 1)
+        messages = llm.calls[0]["messages"]
+        self.assertEqual(messages[-2]["tool_calls"][0]["function"]["name"], "web_search")
+        self.assertEqual(
+            messages[-1]["tool_call_id"],
+            messages[-2]["tool_calls"][0]["id"],
+        )
+
+    async def test_explicit_search_without_configuration_does_not_invent_findings(self):
+        llm = FakeLLM([])
+        loop = AgentLoop(llm, ToolRegistry([FirecrawlSearch()]))
+
+        output = [event async for event in loop.stream([
+            {"role": "user", "content": "Search the web for current NASA news."},
+        ])]
+
+        self.assertEqual(len(llm.calls), 0)
+        self.assertEqual(
+            [(event.kind, event.text, event.segment) for event in output],
+            [
+                ("tool_activity", "", "answer"),
+                ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("tool_activity", "", "answer"),
+                ("speech", "I couldn't verify that with web search just now.", "answer"),
+            ],
+        )
+        self.assertEqual(output[2].activity_status, "error")
+        self.assertEqual(output[2].results, [])
+
+    async def test_search_capability_question_and_search_negation_do_not_force_tool(self):
+        for user_text in (
+            "Do you have access to search the web?",
+            "Don't search the web; explain how web search works instead.",
+        ):
+            with self.subTest(user_text=user_text):
+                tool = FakeTool()
+                llm = FakeLLM([[LLMEvent(kind="text", text="No lookup needed.")]])
+                loop = AgentLoop(llm, ToolRegistry([tool]))
+
+                output = [event async for event in loop.stream([
+                    {"role": "user", "content": user_text},
+                ])]
+
+                self.assertEqual(tool.calls, [])
+                self.assertFalse(any(event.kind == "tool_activity" for event in output))
+                self.assertEqual(output[-1].text, "No lookup needed.")
+
     async def test_general_knowledge_stream_does_not_execute_search(self):
         tool = FakeTool()
         llm = FakeLLM([[LLMEvent(kind="text", text="The sky is blue.")]])
