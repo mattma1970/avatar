@@ -55,6 +55,15 @@ export default function App() {
   const faceBuffer = useRef<FaceFrame[]>([]);
   const sendTimeRef = useRef<number>(0);
   const uttRef = useRef<string | null>(null); // current utterance; stale ones are dropped
+  // Utterance lifecycle (AVA-29 review): a reply is OVER only when the
+  // server has finished the utterance AND the audio queue has drained. The
+  // player's onEnded fires on EVERY queue drain — including between
+  // sentences of a live reply (the next chunk hasn't arrived yet) — and
+  // onFirstPlay is latched once, so flipping "idle" there left the avatar
+  // in "idle" while it was still talking, and bored gestures fired
+  // mid-speech. Both flags gate the return to idle.
+  const replyAudioDoneRef = useRef(true);
+  const replyServerDoneRef = useRef(true);
 
   const [status, setStatus] = useState<AgentState>("idle");
   const statusRef = useRef<AgentState>("idle");
@@ -374,7 +383,14 @@ export default function App() {
           setStatus("speaking");
           setTtfaMs(Math.round(performance.now() - sendTimeRef.current));
         };
-        p.onEnded = () => setStatus("idle");
+        p.onEnded = () => {
+          // Queue drained — the utterance's END only when the server is
+          // done too; between sentences this is just a gap and the avatar
+          // stays "speaking" (AVA-29 review: bored gestures must not fire
+          // mid-reply).
+          replyAudioDoneRef.current = true;
+          if (replyServerDoneRef.current) setStatus("idle");
+        };
         playerRef.current = p;
       }
       return playerRef.current;
@@ -386,6 +402,8 @@ export default function App() {
       onBegin: (uttId) => {
         uttRef.current = uttId;
         faceBuffer.current = [];
+        replyAudioDoneRef.current = false;
+        replyServerDoneRef.current = false;
         // Barge-in: a new utterance supersedes whatever is still playing.
         // Without this, the old audio clock keeps running and the new
         // utterance's frames (tMs from 0) get sampled against a stale,
@@ -411,11 +429,20 @@ export default function App() {
           return [...t, { role: "assistant", utt, text }];
         });
       },
-      onEnd: (utt) => { /* player.onEnded drives idle; safety net: */
+      onEnd: (utt) => {
+        if (utt !== uttRef.current) return; // stale utterance (barge-in)
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
-        if ((playerRef.current?.getUtteranceTimeMs() ?? -1) < 0) setStatus("idle");
+        // Server finished the utterance. Return to idle only when the
+        // audio has drained too (or never came): the player's onEnded
+        // handles the drain, this is the no-audio path.
+        replyServerDoneRef.current = true;
+        if (!playerRef.current?.isActive || replyAudioDoneRef.current) setStatus("idle");
       },
-      onError: (m) => { setError(m); setStatus("idle"); },
+      onError: (m) => {
+        replyAudioDoneRef.current = true;
+        replyServerDoneRef.current = true;
+        setError(m); setStatus("idle");
+      },
     });
     socketRef.current = socket;
     socket.connect();
@@ -432,10 +459,18 @@ export default function App() {
       setStatus("speaking");
       setTtfaMs(Math.round(performance.now() - sendTimeRef.current));
     };
-    player.onEnded = () => setStatus("idle");
+    // Same gated drain handler the persistent player uses (ensurePlayer):
+    // a queue drain between sentences is a GAP, not the utterance's end.
+    player.onEnded = () => {
+      replyAudioDoneRef.current = true;
+      if (replyServerDoneRef.current) setStatus("idle");
+    };
     sendTimeRef.current = performance.now();
     setTtfaMs(null);
     setError(null);
+    // New reply: neither side is done (onBegin re-arms these too).
+    replyAudioDoneRef.current = false;
+    replyServerDoneRef.current = false;
     setStatus("thinking");
     const opts = {
       voice: voice || undefined,
@@ -471,8 +506,18 @@ export default function App() {
     interimRef.current = "";
     setInterim("");
     setListening(false);
-    if (!said) { setStatus("idle"); return; }
+    if (!said) {
+      // Mic held but nothing captured: nothing was sent, the barge-in
+      // cancel already killed the old utterance — no reply is pending.
+      replyAudioDoneRef.current = true;
+      replyServerDoneRef.current = true;
+      setStatus("idle");
+      return;
+    }
     setTranscript((t) => [...t, { role: "user", text: said }]);
+    // New reply: neither side is done (onBegin re-arms these too).
+    replyAudioDoneRef.current = false;
+    replyServerDoneRef.current = false;
     setStatus("thinking");
     sendTimeRef.current = performance.now();
     socketRef.current?.sendChat(said, {
