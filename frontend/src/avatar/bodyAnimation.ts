@@ -14,9 +14,14 @@ import type { AvatarState } from "./types";
  * State machine (driven by AvatarRenderer.setState, i.e. the agent UX):
  *   idle/listening/speaking -> the idle loop (body calm while the face
  *     works; procedural sway adds life on top)
- *   thinking               -> the thinking loop (e.g. Distracted / NailIdle)
- * plus occasional one-shot GESTURES fired from idle/listening only
- * (never during speaking/thinking). Two gesture mechanisms, selected by
+ *   thinking               -> the thinking loop (e.g. Distracted); with no
+ *     thinking clip the idle loop simply continues (AfroMale: NailIdle is
+ *     a bored GESTURE, not thinking — the gaze layer carries the thinking
+ *     look-away)
+ * plus occasional one-shot GESTURES — bored flourishes that fire only after
+ * GESTURE_IDLE_DELAY seconds of TRUE idle; speaking/listening/thinking
+ * pause and reset the clock, so they never fire while the character is
+ * talking or the user is speaking. Two gesture mechanisms, selected by
  * ASSET (AVA-29): when the animation source ships <name>_Add variants
  * (quaternion deltas, identity at both endpoints — e.g.
  * AfroMale_additive.glb), gestures play as ADDITIVE layers over the
@@ -62,12 +67,15 @@ const KNOWN_CHARACTERS: Record<string, BodyClipMapping> = {
   // AVA-29: AfroMale ships an additive sibling (originals + `_Add`
   // variants), so its gestures are additive layers — and its base idle is
   // DwarfIdle, which is BASE motion: it can never be applied additively
-  // (roles come from this mapping alone).
+  // (roles come from this mapping alone). AVA-29 review: NailIdle is a
+  // BORED GESTURE (like ArmStretch — a 50/50 pick after a true-idle quiet
+  // stretch), NOT the thinking clip; with no thinking clip the idle loop
+  // simply continues while the gaze layer carries the thinking look-away.
   "/characters/AfroMale/AfroMale.glb": {
     animUrl: "/characters/AfroMale/AfroMale_additive.glb",
     idle: "DwarfIdle",
-    thinking: "NailIdle",
-    gestures: ["HeadNod", "ArmStretch"],
+    thinking: "",
+    gestures: ["ArmStretch", "NailIdle"],
   },
 };
 
@@ -177,7 +185,12 @@ export function rebindClips(
 const STATE_FADE = 0.4;       // seconds for state-clip crossfades
 const GESTURE_FADE = 0.35;    // seconds to fade into a gesture
 const GESTURE_CAP = 10;       // seconds max a one-shot gesture may run
-const GESTURE_GAP = [15, 35]; // seconds in idle/listening before a gesture
+/** Seconds of TRUE idle before a bored gesture fires (AVA-29 review: flat,
+ *  configurable — not random). The clock only runs in the idle state;
+ *  speaking/listening/thinking pause AND reset it, so a bored gesture never
+ *  fires while the character is talking or the user holds the mic. Knob
+ *  home for a UI control: AVA-14. */
+export const GESTURE_IDLE_DELAY = 15;
 // Seamless looping: RPM clips are NOT authored to wrap cleanly (Matt's
 // "Still": its first keyframe is a ~6° pose spike vs its end pose — a hard
 // LoopRepeat snaps the head for 1-2 frames every 6.03 s, painfully visible
@@ -307,7 +320,7 @@ export class BodyAnimator {
   private gesture: THREE.AnimationAction | null = null;
   private gestureT = 0;
   private gestureCap = 0;
-  private nextGestureIn = BodyAnimator.gapDelay();
+  private nextGestureIn = GESTURE_IDLE_DELAY;
   private state: AvatarState = "idle";
   // Active gesture-exit crossfade (null outside one): the weights are mixer
   // fadeIn/fadeOut interpolants; this struct only tracks WHEN to finish and
@@ -397,7 +410,9 @@ export class BodyAnimator {
   setState(state: AvatarState): void {
     if (state === this.state) return;
     this.state = state;
-    this.nextGestureIn = BodyAnimator.gapDelay();
+    // ANY activity (speaking, thinking, the user holding the mic) resets
+    // the bored-gesture clock to the full quiet stretch (AVA-29 review).
+    this.nextGestureIn = GESTURE_IDLE_DELAY;
     // A new utterance interrupts a gesture immediately. An ADDITIVE layer
     // (AVA-29) just fades out fast and the state switch proceeds as normal
     // — the base loop was never displaced. Bridge gestures own the mixer
@@ -466,7 +481,12 @@ export class BodyAnimator {
       }
       return;
     }
-    if (!this.exitBlend && (this.state === "idle" || this.state === "listening") && this.gestureClips.length > 0) {
+    // Bored gestures need TRUE idle (AVA-29 review): the clock only runs in
+    // the idle state — listening (the user holds the mic), speaking and
+    // thinking pause it, and every state change RESETS it (setState). A
+    // gesture therefore cannot fire while the character is talking or the
+    // user is speaking.
+    if (!this.exitBlend && this.state === "idle" && this.gestureClips.length > 0) {
       this.nextGestureIn -= dt;
       if (this.nextGestureIn <= 0) this.startGesture();
     }
@@ -475,10 +495,6 @@ export class BodyAnimator {
   dispose(): void {
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.mixer.getRoot());
-  }
-
-  private static gapDelay(): number {
-    return GESTURE_GAP[0] + Math.random() * (GESTURE_GAP[1] - GESTURE_GAP[0]);
   }
 
   private actionFor(
@@ -527,7 +543,6 @@ export class BodyAnimator {
     this.gesture = a;
     this.gestureT = 0;
     this.gestureCap = Math.min(clip.duration, GESTURE_CAP) + 0.3;
-    this.nextGestureIn = BodyAnimator.gapDelay(); // for after it ends
     if (this.gesturesAdditive) {
       // AVA-29: the base loop keeps playing at full weight — the gesture is
       // a delta layer ramping in from true zero. No base fade-out, no pose
@@ -552,6 +567,10 @@ export class BodyAnimator {
   private endGesture(fade: number): void {
     const outgoing = this.gesture;
     this.gesture = null;
+    // Re-arm the bored-gesture clock from THIS gesture's end: the next one
+    // waits a full quiet stretch after the character last did something
+    // (AVA-29 review; state changes reset it further via setState).
+    this.nextGestureIn = GESTURE_IDLE_DELAY;
     if (this.gesturesAdditive) {
       // AVA-29: nothing to crossfade back into — the base loop never
       // stopped. The delta layer's endpoints are identity, so the fade

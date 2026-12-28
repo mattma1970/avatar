@@ -30,6 +30,14 @@ deltas, identity at both endpoints, self@t0 convention) play gestures as
 ADDITIVE layers over an uninterrupted base loop (AfroMale's base is now
 DwarfIdle) — no rest-pose bridge, no exit crossfade; Matt keeps the
 AVA-21/22 bridge path until it ships its own additive sibling (AVA-30).
+REVIEW follow-up same day: NailIdle is a BORED GESTURE (like ArmStretch,
+50/50 after GESTURE_IDLE_DELAY=15s of TRUE idle — speaking/listening/
+thinking pause AND reset the clock), NOT AfroMale's thinking clip (no
+thinking clip: the idle loop continues, gaze carries the look-away); and
+App.tsx now gates the return to "idle" on BOTH the server finishing the
+utterance AND the audio queue draining — the player's onEnded fires on
+every queue drain (between sentences too) and used to flip the avatar to
+"idle" mid-reply, where bored gestures fired while it talked.
 Gate: .smoke/additive_gesture_smoke.mjs; convention + guards documented in
 frontend/public/characters/README.md.
 Session 2 delivered, in order: RPM character support (multi-morph-mesh
@@ -502,9 +510,11 @@ already handles sparse frame arrival).
    scripts/face_report.py on any pair for numbers. For the body layer: pick
    Matt, watch idle -> thinking (Distracted) -> speaking crossfades, wait
    15-35 s for a gesture, zoom out (feet land on the ground disc now).
-   AfroMale (AVA-29): the base loop is DwarfIdle and the gestures (HeadNod,
-   ArmStretch) fire as additive layers over it — watch for pops at gesture
-   start/end (there should be none; the judgment sitting is AVA-29's).
+   AfroMale (AVA-29): the base loop is DwarfIdle and the bored gestures
+   (ArmStretch, NailIdle — 50/50) fire as additive layers over it after
+   15 s of true idle — watch for pops at gesture start/end (there should
+   be none; the judgment sitting is AVA-29's). Speaking or holding the mic
+   resets the idle clock.
 4. Immediate queue: tracked in Linear — AVA-12 judgment sitting first
    (Matt vs arkit52, body + gaze in play), then the NIM auditions
    project (AVA-2/3 — restarts the NIM), then Level 2 streaming

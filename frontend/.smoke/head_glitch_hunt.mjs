@@ -29,11 +29,12 @@ const CHARS = {
     idle: "Still", thinking: "Distracted",
   },
   // AVA-29: AfroMale is the additive-path fixture — DwarfIdle is the BASE
-  // loop, HeadNod/ArmStretch fire as additive layers over it.
+  // loop, the bored gestures (ArmStretch/NailIdle) fire as additive layers
+  // over it; no thinking clip (the idle loop continues through thinking).
   afromale: {
     char: "public/characters/AfroMale/AfroMale.glb",
     anim: "public/characters/AfroMale/AfroMale_additive.glb",
-    idle: "DwarfIdle", thinking: "NailIdle",
+    idle: "DwarfIdle", thinking: "",
   },
 };
 const CH = CHARS[process.argv[4] ?? "matt"];

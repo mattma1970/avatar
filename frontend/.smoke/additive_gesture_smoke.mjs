@@ -14,6 +14,11 @@
  *                  windows (threshold family of gesture_exit_smoke.mjs);
  *                  an interrupt cycle peaks <= 40 deg/frame (its
  *                  cycle-4 explosion bound) with the base handoff intact
+ *   C  cadence:    bored gestures fire only after GESTURE_IDLE_DELAY of
+ *                  TRUE idle; speaking/listening/thinking pause AND reset
+ *                  the clock (never while the character talks or the user
+ *                  holds the mic); with no thinking clip the idle loop
+ *                  continues through thinking
  *   G  guards:     a wired gesture without an _Add variant is warned +
  *                  skipped; a base clip (idle/thinking) wired as a gesture
  *                  is rejected — never additive
@@ -27,7 +32,7 @@
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { BodyAnimator, rebindClips } from "./bodyAnimation.bundle.mjs";
+import { BodyAnimator, rebindClips, GESTURE_IDLE_DELAY } from "./bodyAnimation.bundle.mjs";
 
 let failures = 0;
 const chk = (ok, label) => {
@@ -100,10 +105,12 @@ const poseGapTo = (clip, ref, t) => {
 };
 
 // ================= fixture 1: AfroMale — the additive path ==================
+// AVA-29 review wiring: DwarfIdle base, NO thinking clip (NailIdle is a
+// bored GESTURE now, like ArmStretch — 50/50 after a true-idle stretch).
 const AFROMALE = {
   char: "public/characters/AfroMale/AfroMale.glb",
   anim: "public/characters/AfroMale/AfroMale_additive.glb",
-  idle: "DwarfIdle", thinking: "NailIdle", gestures: ["HeadNod", "ArmStretch"],
+  idle: "DwarfIdle", thinking: "", gestures: ["ArmStretch", "NailIdle"],
 };
 console.log("== AfroMale: additive layers over a DwarfIdle base ==");
 
@@ -160,8 +167,8 @@ const stepFrame = () => {
   });
 };
 
-const headNod = animator.gestureClips.find((c) => c.name === "HeadNod_Add");
 const armStretch = animator.gestureClips.find((c) => c.name === "ArmStretch_Add");
+const nailIdle = animator.gestureClips.find((c) => c.name === "NailIdle_Add");
 
 const cycles = [];
 /** Run one forced cycle and record it. mode: "natural" runs to completion;
@@ -192,10 +199,10 @@ const runLive = (clip, mode, holdS) => {
   cycles.push({ clip, mode, blend, from, start, end, to: frames.length - 1 });
 };
 
-runLive(headNod, "natural");        // cycle 1: natural completion
-runLive(headNod, "natural");        // cycle 2: SAME clip reused (AVA-21 family)
-runLive(armStretch, "natural");     // cycle 3: outlasts the 8.3s loop wrap
-runLive(headNod, "interrupt", 1.0); // cycle 4: mid-gesture interrupt
+runLive(armStretch, "natural");        // cycle 1: natural completion
+runLive(armStretch, "natural");        // cycle 2: SAME clip reused (AVA-21 family)
+runLive(nailIdle, "natural");          // cycle 3: the second bored gesture
+runLive(nailIdle, "interrupt", 1.0);   // cycle 4: mid-gesture interrupt
 
 // A1 — blend modes on the live actions
 const c1 = cycles[0];
@@ -244,7 +251,64 @@ for (const c of cycles) {
   }
 }
 
-// ================= fixture 2: guards (bad wirings, no cycles) ===============
+// ================= fixture 2: bored-gesture cadence (AVA-29 review) ========
+console.log("== cadence: bored gestures need TRUE idle ==");
+{
+  const mk = () => {
+    const r = buildRig(AFROMALE.char);
+    const { clips: rb } = rebindClips(clips, r);
+    return new BodyAnimator(r, rb, {
+      animUrl: "x", idle: AFROMALE.idle, thinking: "", gestures: ["ArmStretch", "NailIdle"],
+    });
+  };
+  const quiet = (a, s) => { for (let i = 0; i < Math.ceil(s / dt); i++) a.update(dt); };
+
+  // C1 — a bored gesture fires after the full idle delay (not before)
+  const a1 = mk();
+  quiet(a1, GESTURE_IDLE_DELAY - 1);
+  chk(!a1.gesture, `C1 nothing fires before the idle delay (${GESTURE_IDLE_DELAY - 1}s quiet)`);
+  quiet(a1, 2);
+  chk(!!a1.gesture, `C1 a bored gesture fires ~${GESTURE_IDLE_DELAY}s into true idle`);
+  const fired = a1.gesture.getClip().name;
+  quiet(a1, 12); // let it finish (cap 10s) + fade
+  chk(!a1.gesture, `C1 ${fired} ended cleanly`);
+
+  // C2 — speaking pauses AND resets the clock
+  const a2 = mk();
+  quiet(a2, GESTURE_IDLE_DELAY - 1);
+  a2.setState("speaking");
+  quiet(a2, 20);
+  chk(!a2.gesture, "C2 no gesture during a 20s speaking stretch");
+  a2.setState("idle");
+  quiet(a2, GESTURE_IDLE_DELAY - 1);
+  chk(!a2.gesture, "C2 the clock RESET on activity - nothing right after speaking ends");
+  quiet(a2, 2);
+  chk(!!a2.gesture, "C2 fires only after a full quiet stretch post-speaking");
+
+  // C3 — listening (the user holds the mic) pauses AND resets the clock
+  const a3 = mk();
+  quiet(a3, GESTURE_IDLE_DELAY - 1);
+  a3.setState("listening");
+  quiet(a3, 30);
+  chk(!a3.gesture, "C3 no gesture while the user holds the mic (30s)");
+  a3.setState("idle");
+  quiet(a3, GESTURE_IDLE_DELAY - 1);
+  chk(!a3.gesture, "C3 the clock RESET on listening - nothing right after release");
+  quiet(a3, 2);
+  chk(!!a3.gesture, "C3 fires only after a full quiet stretch post-listening");
+
+  // C4 — no thinking clip: the idle loop continues through thinking, and
+  // thinking still gates gestures
+  const a4 = mk();
+  quiet(a4, GESTURE_IDLE_DELAY - 1);
+  a4.setState("thinking");
+  quiet(a4, 10);
+  chk(!a4.gesture, "C4 no gesture while thinking");
+  chk(a4.phaseLabel === `loop:${AFROMALE.idle}`,
+    `C4 thinking with no thinking clip stays on the idle loop (${a4.phaseLabel})`);
+}
+
+// ================= fixture 3: guards (bad wirings, no cycles) ===============
 console.log("== guards: bad wirings are rejected loudly ==");
 {
   const warns = [];
@@ -253,19 +317,19 @@ console.log("== guards: bad wirings are rejected loudly ==");
   try {
     const r2 = buildRig(AFROMALE.char);
     const { clips: rb2 } = rebindClips(clips, r2);
-    // NailIdle is the THINKING clip here but wired as a gesture (it HAS an
-    // _Add variant) — the base-never-additive guard must reject it.
-    // Sitting is wired though it has no _Add variant and is no base clip —
-    // warn + skip. HeadNod is the valid one.
+    // DwarfIdle is the IDLE clip but wired as a gesture — the
+    // base-never-additive guard must reject it. Sitting is wired though it
+    // has no _Add variant and is no base clip — warn + skip. ArmStretch is
+    // the valid one.
     const a2 = new BodyAnimator(r2, rb2, {
-      animUrl: "x", idle: "DwarfIdle", thinking: "NailIdle",
-      gestures: ["HeadNod", "NailIdle", "Sitting"],
+      animUrl: "x", idle: "DwarfIdle", thinking: "",
+      gestures: ["ArmStretch", "DwarfIdle", "Sitting"],
     });
     chk(a2.gesturesAdditive === true && a2.gestureClips.length === 1
-      && a2.gestureClips[0].name === "HeadNod_Add",
-      "G only the valid additive gesture survives: [HeadNod_Add]");
-    chk(warns.some((w) => /NailIdle.*base clip/.test(w)),
-      "G base-clip gesture rejected with a warning (NailIdle is thinking here)");
+      && a2.gestureClips[0].name === "ArmStretch_Add",
+      "G only the valid additive gesture survives: [ArmStretch_Add]");
+    chk(warns.some((w) => /DwarfIdle.*base clip/.test(w)),
+      "G base-clip gesture rejected with a warning (DwarfIdle is idle here)");
     chk(warns.some((w) => /Sitting.*_Add.*variant/.test(w)),
       "G missing-variant gesture skipped with a warning (Sitting has no _Add)");
   } finally {
@@ -273,7 +337,7 @@ console.log("== guards: bad wirings are rejected loudly ==");
   }
 }
 
-// ================= fixture 3: Matt — the bridge path unchanged ==============
+// ================= fixture 4: Matt — the bridge path unchanged ==============
 console.log("== Matt: bridge path unchanged (both branches covered) ==");
 {
   const r = buildRig("public/characters/Matt/Matt.glb");

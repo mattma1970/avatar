@@ -67,7 +67,7 @@ const step = (seconds) => {
 const headBefore = byName.get("Head").quaternion.clone();
 const hipsYBefore = byName.get("Hips").position.y;
 
-// idle for up to 90s — a gesture must fire (gap is 15-35s)
+// idle for up to 90s — a gesture must fire (idle delay is 15s flat)
 let gestureFired = false;
 let i = 0;
 for (; i < 90 * 60 && !gestureFired; i++) {

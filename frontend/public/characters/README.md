@@ -63,11 +63,11 @@ npx esbuild src/avatar/gaze.ts --bundle --format=esm --external:three --outfile=
 node .smoke/additive_gesture_smoke.mjs
 node .smoke/gesture_exit_smoke.mjs
 node .smoke/head_glitch_hunt.mjs NeckStretch home matt auto 0.016667 3
-node .smoke/head_glitch_hunt.mjs HeadNod home afromale auto 0.016667 3
+node .smoke/head_glitch_hunt.mjs ArmStretch home afromale auto 0.016667 3
 ```
 
 In `head_glitch_hunt.mjs`, replace the gesture name with the clip under test
-(`HeadNod`/`ArmStretch` for afromale's additive layers; `NeckStretch` etc.
-for matt's bridge path) and use `matt` or `afromale` for the character
+(`ArmStretch`/`NailIdle` for afromale's additive bored gestures; `NeckStretch`
+etc. for matt's bridge path) and use `matt` or `afromale` for the character
 argument. The final arguments set
 gaze mode, frame delta (seconds), and repeated cycle count.
