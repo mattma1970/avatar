@@ -60,8 +60,10 @@ multiple reused cycles on the real character rig:
 cd frontend
 npx esbuild src/avatar/bodyAnimation.ts --bundle --format=esm --external:three --outfile=.smoke/bodyAnimation.bundle.mjs
 npx esbuild src/avatar/gaze.ts --bundle --format=esm --external:three --outfile=.smoke/gaze.bundle.mjs
+npx esbuild src/avatar/conversationalHead.ts --bundle --format=esm --external:three --outfile=.smoke/conversationalHead.bundle.mjs
 node .smoke/additive_gesture_smoke.mjs
 node .smoke/gesture_exit_smoke.mjs
+node .smoke/conversational_head_smoke.mjs
 node .smoke/head_glitch_hunt.mjs NeckStretch home matt auto 0.016667 3
 node .smoke/head_glitch_hunt.mjs ArmStretch home afromale auto 0.016667 3
 ```
