@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
-  BodyAnimator, rebindClips, resolveBodyClips,
+  BodyAnimator, rebindClips, resolveBodyClips, conventionFallbackUrl,
 } from "./bodyAnimation.bundle.mjs";
 
 const animPath = "public/characters/Matt/MattAnimations.glb";
@@ -102,8 +102,13 @@ if (Math.abs(hipsYAfter - hipsYBefore) < 1e-4) throw new Error("no body motion r
 
 // --- convention fallback (pure function) -----------------------------------
 const conv = resolveBodyClips("/characters/SomeoneElse/SomeoneElse.glb");
-if (!conv || conv.animUrl !== "/characters/SomeoneElse/SomeoneElseAnimations.glb") {
+// AVA-29: the convention probe prefers the additive sibling; the plain
+// Animations GLB is createBodyAnimator's fallback when it does not exist.
+if (!conv || conv.animUrl !== "/characters/SomeoneElse/SomeoneElse_additive.glb") {
   throw new Error("convention mapping broken");
+}
+if (conventionFallbackUrl(conv.animUrl) !== "/characters/SomeoneElse/SomeoneElseAnimations.glb") {
+  throw new Error("additive-sibling fallback URL broken");
 }
 if (resolveBodyClips("/characters/arkit52.glb") !== null) throw new Error("head-only must be null");
 
