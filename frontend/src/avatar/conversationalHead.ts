@@ -1,0 +1,270 @@
+import * as THREE from "three";
+import type { AvatarState } from "./types";
+
+/**
+ * Conversational head motion (AVA-31): small, speech-CORRELATED head
+ * movement — the appearance of relation, not text-to-motion mapping.
+ *
+ *  - SPEAKING (driven by the player's live audio graph — RMS of what is
+ *    audible, per frame):
+ *      · slow irregular yaw/tilt drift (turns and tilts, ~2–4°) while the
+ *        voice is audible — the pitch axis belongs to the nods, so drift
+ *        can never stack onto a nod;
+ *      · a small emphasis nod (2–5° pitch) on loudness jumps — an RMS
+ *        z-score against a rolling ~1.6 s baseline — with a minimum gap
+ *        (~0.4 s) that GROWS with recent nod density plus a hard rate cap
+ *        (6 per 12 s), so the head never bobs even under constant emphasis;
+ *      · smooth settle back to the idle baseline during pauses ≥ ~0.3 s
+ *        (sentence gaps read as silence; barge-in/cancel settles for free —
+ *        audio stops, the envelope falls, the targets return to zero).
+ *  - LISTENING: a small affirmation nod/tilt (2–4°) per interim recognizer
+ *    result, throttled to ≥ 2 s (the Web Speech API exposes no user-audio
+ *    stream, so beats — not amplitude — drive them; consumed only while
+ *    the state is "listening").
+ *
+ * Writes are WORLD-SPACE ADDITIVE on the Head bone (a fraction on Neck),
+ * exactly the gaze layer's convention (local' = inv(P)·q·P · local,
+ * premultiplied), and rely on the same assumption gaze makes: the
+ * AnimationMixer writes every animated bone ABSOLUTELY each frame, so
+ * last frame's delta is discarded before this frame's is applied — no
+ * accumulation, no un-set needed. The per-frame write order in
+ * ARKitGLBAvatar.update is fixed: mixer → THIS LAYER → gaze — so gaze
+ * measures the turned head and counter-rotates the eyes to hold contact
+ * in the SAME frame: the head turns, the eyes hold, like a real person.
+ *
+ * Head-only rigs (no Head bone) skip the layer — speech motion on the
+ * sway pivot would move the whole body. gain 0 / disabled → zero output
+ * by construction (targets decay to zero, nothing is written).
+ */
+
+// Tuning (degrees, seconds; the "feel" knobs — emphasis thresholds get a
+// final pass against real Kokoro audio in the judgment sitting).
+const SILENCE_FLOOR = 0.015;  // RMS under this = silence (speech reads ~0.05–0.3)
+const ENV_ATTACK = 25, ENV_RELEASE = 8; // envelope smoothing (per s): emphasis must show same-frame
+const PAUSE_SETTLE = 0.3;     // s of silence before settling back to baseline
+const BASELINE_N = 96;        // envelope samples in the rolling baseline (~1.6 s @ 60 fps)
+const BASELINE_SKIP = 10;     // newest samples excluded — a spike must not raise its own bar
+const EMPH_Z = 2.2;           // z-score over the baseline that counts as emphasis
+const EMPH_ABS = 0.06;        // …and the absolute jump (degenerate-silence guard)
+const NOD_GAP = 0.4;          // min s between emphasis nods…
+const GAP_STEP = 0.25;        // …growing by this per recent nod — constant
+                              // emphasis degrades to organic spacing, never a bob
+const NOD_WINDOW = 12, NOD_CAP = 6; // hard rate cap: nods per window
+const NOD_MIN = 2, NOD_MAX = 5;     // emphasis nod amplitude (deg, at gain 1)
+const NOD_RISE = 0.12, NOD_FALL = 0.28; // pulse shape (s): quick dip, slower return
+const DRIFT_YAW = 3, DRIFT_TILT = 2.5;  // drift range (deg, at gain 1) — turns and
+                                        // TILTS only; the pitch axis belongs to nods
+const DRIFT_REPICK_MIN = 1.5, DRIFT_REPICK_MAX = 3.5;     // s between new drift targets
+const DRIFT_RATE = 1.2;       // slow approach (per s): drift reads as life, not steering
+const BEAT_GAP = 2;           // min s between listening affirmations
+const BEAT_MIN = 2, BEAT_MAX = 4;
+const BEAT_RISE = 0.15, BEAT_FALL = 0.35;
+const NECK_FRACTION = 0.3;    // a little in the neck, most in the head
+const AXIS_CAP = 8;           // ABSOLUTE per-axis cap — no setting can exceed it
+
+const rad = (deg: number) => deg * Math.PI / 180;
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+export class ConversationalHead {
+  private head: THREE.Object3D | null = null;
+  private neck: THREE.Object3D | null = null;
+  private enabled = true;
+  private gain = 1;
+
+  // clock + loudness envelope + rolling baseline
+  private t = 0;
+  private env = 0;
+  private buf = new Float32Array(BASELINE_N);
+  private bufLen = 0;
+  private bufI = 0;
+  private silenceFor = 1e9;
+
+  // emphasis nods
+  private lastNod = -1e9;
+  private nodT = -1;   // -1 = no pulse live
+  private nodAmp = 0;
+  private nodTimes: number[] = [];
+
+  // drift (current / target, degrees — yaw and tilt only; pitch is the
+  // nods' axis, so drift can never stack onto a nod)
+  private dYaw = 0; private dTilt = 0;
+  private tYaw = 0; private tTilt = 0;
+  private nextRepick = 0;
+
+  // listening affirmations (queued by onSpeechBeat, consumed in update)
+  private beatQueued = false;
+  private lastBeat = -1e9;
+  private beatT = -1;
+  private beatAmp = 0;
+  private beatOnTilt = false;
+
+  // last applied output (deg, post-gain, post-clamp) — diagnostics + smokes
+  private outYaw = 0; private outPitch = 0; private outRoll = 0;
+
+  // scratch (per-frame; no allocations)
+  private q1 = new THREE.Quaternion();
+  private q2 = new THREE.Quaternion();
+  private q3 = new THREE.Quaternion();
+  private e1 = new THREE.Euler();
+
+  constructor(root: THREE.Object3D) {
+    const byName = new Map<string, THREE.Object3D>();
+    root.traverse((o) => { if (o.name) byName.set(o.name, o); });
+    const find = (name: string): THREE.Object3D | null => {
+      if (byName.has(name)) return byName.get(name)!;
+      for (const [k, o] of byName) if (k.toLowerCase() === name.toLowerCase()) return o;
+      return null;
+    };
+    this.head = find("Head");
+    this.neck = find("Neck");
+  }
+
+  /** Whether this rig can carry the layer (a Head bone exists). */
+  get active(): boolean { return !!this.head; }
+
+  /** Last applied rotation (degrees, post-gain, post-clamp). */
+  get lastOutput(): { yaw: number; pitch: number; roll: number } {
+    return { yaw: this.outYaw, pitch: this.outPitch, roll: this.outRoll };
+  }
+
+  setConfig(enabled: boolean, gain: number): void {
+    this.enabled = enabled;
+    this.gain = clamp(gain, 0, 2);
+  }
+
+  /** The user produced speech (an interim recognizer result arrived).
+   *  Consumed by the next update; affirmations fire only while the avatar
+   *  state is "listening", throttled to BEAT_GAP. */
+  onSpeechBeat(): void {
+    this.beatQueued = true;
+  }
+
+  /** One frame. loudness: RMS (0..~1) of what is audible right now. */
+  update(dt: number, loudness: number, state: AvatarState): void {
+    this.t += dt;
+    if (!this.head) return;
+
+    // ---- loudness envelope: fast attack, slower release --------------------
+    const k = 1 - Math.exp(-dt * (loudness > this.env ? ENV_ATTACK : ENV_RELEASE));
+    this.env += (loudness - this.env) * k;
+    const speaking = this.env > SILENCE_FLOOR;
+    this.silenceFor = speaking ? 0 : this.silenceFor + dt;
+    const live = speaking && this.silenceFor < PAUSE_SETTLE;
+
+    // ---- rolling baseline over the OLDER samples ---------------------------
+    // (the newest BASELINE_SKIP are excluded so a spike cannot raise the
+    // bar it is measured against; ring order is irrelevant to mean/std)
+    this.buf[this.bufI] = this.env;
+    this.bufI = (this.bufI + 1) % BASELINE_N;
+    this.bufLen = Math.min(this.bufLen + 1, BASELINE_N);
+    let mean = 0, n = 0;
+    const oldest = this.bufLen < BASELINE_N ? 0 : this.bufI;
+    const count = Math.max(0, this.bufLen - BASELINE_SKIP);
+    for (let j = 0; j < count; j++) { mean += this.buf[(oldest + j) % BASELINE_N]; n++; }
+    mean /= Math.max(n, 1);
+    let varSum = 0;
+    for (let j = 0; j < count; j++) {
+      const v = this.buf[(oldest + j) % BASELINE_N] - mean;
+      varSum += v * v;
+    }
+    const std = Math.sqrt(varSum / Math.max(n, 1));
+
+    // ---- emphasis nod: a loudness jump over the baseline -------------------
+    if (this.enabled && this.gain > 0 && live) {
+      const z = (this.env - mean) / Math.max(std, 0.01);
+      const recent = this.nodTimes.filter((tt) => this.t - tt < NOD_WINDOW).length;
+      // The gap GROWS with recent nod density: sustained loudness decays
+      // into sparse, organic nods instead of chaining into a bob.
+      const gap = NOD_GAP + GAP_STEP * recent;
+      if (z > EMPH_Z && this.env - mean > EMPH_ABS
+          && this.t - this.lastNod >= gap && recent < NOD_CAP) {
+        this.lastNod = this.t;
+        this.nodTimes.push(this.t);
+        if (this.nodTimes.length > 32) this.nodTimes.shift();
+        this.nodT = 0;
+        // bigger jump over the baseline → bigger nod (NOD_MIN..NOD_MAX)
+        this.nodAmp = NOD_MIN + clamp((z - EMPH_Z) / 3.5, 0, 1) * (NOD_MAX - NOD_MIN);
+      }
+    }
+
+    // ---- drift: slow irregular wander while the voice is live --------------
+    if (this.enabled && this.gain > 0 && live) {
+      if (this.t >= this.nextRepick) {
+        this.nextRepick = this.t + DRIFT_REPICK_MIN
+          + Math.random() * (DRIFT_REPICK_MAX - DRIFT_REPICK_MIN);
+        this.tYaw = (Math.random() * 2 - 1) * DRIFT_YAW;
+        this.tTilt = (Math.random() * 2 - 1) * DRIFT_TILT;
+      }
+    } else {
+      // pauses / silence / disabled: everything eases back to zero
+      this.tYaw = 0; this.tTilt = 0;
+      this.nextRepick = this.t + 0.5;
+    }
+    const dr = 1 - Math.exp(-dt * DRIFT_RATE);
+    this.dYaw += (this.tYaw - this.dYaw) * dr;
+    this.dTilt += (this.tTilt - this.dTilt) * dr;
+
+    // ---- listening affirmation (queued beat, listening state only) ---------
+    if (this.beatQueued) {
+      this.beatQueued = false;
+      if (this.enabled && this.gain > 0 && state === "listening"
+          && this.t - this.lastBeat >= BEAT_GAP) {
+        this.lastBeat = this.t;
+        this.beatT = 0;
+        this.beatAmp = BEAT_MIN + Math.random() * (BEAT_MAX - BEAT_MIN);
+        this.beatOnTilt = Math.random() < 0.3; // mostly nods, occasional tilts
+      }
+    }
+
+    // ---- pulses -------------------------------------------------------------
+    let nodPitch = 0;
+    if (this.nodT >= 0) {
+      this.nodT += dt;
+      if (this.nodT >= NOD_RISE + NOD_FALL) this.nodT = -1;
+      else nodPitch = -this.nodAmp * (this.nodT < NOD_RISE
+        ? this.nodT / NOD_RISE
+        : 1 - (this.nodT - NOD_RISE) / NOD_FALL);
+    }
+    let beatPitch = 0, beatRoll = 0;
+    if (this.beatT >= 0) {
+      this.beatT += dt;
+      if (this.beatT >= BEAT_RISE + BEAT_FALL) this.beatT = -1;
+      else {
+        const s = this.beatT < BEAT_RISE
+          ? this.beatT / BEAT_RISE
+          : 1 - (this.beatT - BEAT_RISE) / BEAT_FALL;
+        if (this.beatOnTilt) beatRoll = this.beatAmp * s;
+        else beatPitch = -this.beatAmp * s;
+      }
+    }
+
+    // ---- compose, clamp, write ----------------------------------------------
+    if (!this.enabled || this.gain <= 0) {
+      this.outYaw = 0; this.outPitch = 0; this.outRoll = 0;
+      return; // nothing is written; the next mixer write resets the bone
+    }
+    this.outYaw = clamp(this.dYaw * this.gain, -AXIS_CAP, AXIS_CAP);
+    this.outPitch = clamp((nodPitch + beatPitch) * this.gain, -AXIS_CAP, AXIS_CAP);
+    this.outRoll = clamp((this.dTilt + beatRoll) * this.gain, -AXIS_CAP, AXIS_CAP);
+    this.applyWorldAdditive(this.head, this.outYaw, this.outPitch, this.outRoll);
+    if (this.neck) {
+      this.applyWorldAdditive(
+        this.neck, this.outYaw * NECK_FRACTION,
+        this.outPitch * NECK_FRACTION, this.outRoll * NECK_FRACTION);
+    }
+  }
+
+  /** Rotate a bone in WORLD space, additively over whatever the mixer wrote
+   *  (the gaze layer's convention): local' = inv(P)·q·P · local.
+   *  NB: Euler X is NEGATED — positive-x pitches +Z down, while "up" is
+   *  our positive pitch. Roll rides Z (head-tilt). */
+  private applyWorldAdditive(bone: THREE.Object3D, yawDeg: number, pitchDeg: number, rollDeg: number): void {
+    if (yawDeg === 0 && pitchDeg === 0 && rollDeg === 0) return;
+    const q = this.q2.setFromEuler(this.e1.set(-rad(pitchDeg), rad(yawDeg), rad(rollDeg), "YXZ"));
+    const parent = bone.parent;
+    if (!parent) { bone.quaternion.premultiply(q); return; }
+    const pq = parent.getWorldQuaternion(this.q3);
+    this.q1.copy(pq).invert().multiply(q).multiply(pq); // inv(P)·q·P (pq never mutated)
+    bone.quaternion.premultiply(this.q1);
+  }
+}

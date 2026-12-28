@@ -19,6 +19,11 @@ export class UtterancePlayer {
   private gen = 0;
   /** Serializes enqueues so concurrent decodeAudioData calls can't race the slot clock. */
   private chain: Promise<void> = Promise.resolve();
+  // AVA-31: every source routes through an analyser so the avatar can read
+  // the live loudness of exactly what is audible (the conversational head
+  // layer's input). Passthrough — the analyser changes nothing audible.
+  private analyser: AnalyserNode | null = null;
+  private anBuf: Float32Array<ArrayBuffer> | null = null;
 
   /** Fired once, when the first sentence actually becomes audible. */
   onFirstPlay: (() => void) | null = null;
@@ -26,7 +31,14 @@ export class UtterancePlayer {
   onEnded: (() => void) | null = null;
 
   private ensureCtx(): AudioContext {
-    if (!this.ctx) this.ctx = new AudioContext();
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      // AVA-31: analyser in the graph before any source connects.
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 1024; // ~21 ms window — right size for syllable RMS
+      this.analyser.connect(this.ctx.destination);
+      this.anBuf = new Float32Array(this.analyser.fftSize);
+    }
     if (this.ctx.state === "suspended") void this.ctx.resume();
     return this.ctx;
   }
@@ -72,7 +84,7 @@ export class UtterancePlayer {
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+    src.connect(this.analyser ?? ctx.destination); // AVA-31: analyser passthrough
     this.pending++;
     this.sources.push(src);
 
@@ -98,6 +110,17 @@ export class UtterancePlayer {
   getUtteranceTimeMs(): number {
     if (!this.ctx || this.utteranceStartCtx < 0) return -1;
     return (this.ctx.currentTime - this.utteranceStartCtx) * 1000;
+  }
+
+  /** AVA-31: RMS loudness (0..~1) of what is audible RIGHT NOW — the
+   *  conversational head layer's input. 0 when nothing is playing. */
+  getLoudness(): number {
+    if (!this.ctx || !this.analyser || !this.anBuf) return 0;
+    if (this.ctx.state !== "running") return 0;
+    this.analyser.getFloatTimeDomainData(this.anBuf);
+    let sum = 0;
+    for (let i = 0; i < this.anBuf.length; i++) sum += this.anBuf[i] * this.anBuf[i];
+    return Math.sqrt(sum / this.anBuf.length);
   }
 
   /** Barge-in: stop everything and reset the clock. */

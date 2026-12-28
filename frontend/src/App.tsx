@@ -222,6 +222,9 @@ export default function App() {
       scene.setGround(next.groundY ?? null); // disc under full-body feet, if any
       next.setCamera?.(scene.camera); // gaze layer: eye contact with the user
       next.setGazeConfig?.(gazeCfgRef.current);
+      // AVA-31: the conversational head layer reads the live loudness of
+      // what the player is actually emitting (analyser on its graph).
+      next.setSpeechLoudnessProvider?.(() => playerRef.current?.getLoudness() ?? 0);
       setGazeMode(next.gazeMode ?? null);
     };
     void build();
@@ -542,6 +545,10 @@ export default function App() {
       }
       interimRef.current = interimTxt;
       setInterim(interimTxt);
+      // AVA-31: each interim phrase is a "the user just said something"
+      // beat — the conversational head layer throttles it (≥2 s) into
+      // small affirmation nods while listening.
+      if (interimTxt) avatarRef.current?.onSpeechBeat?.();
     };
     r.onerror = (e) => {
       // Unrecoverable mic/permission errors end the hold; onend then sends

@@ -43,10 +43,19 @@ export interface GazeConfig {
   headPitch: number;
   eyeYaw: number;
   eyePitch: number;
+  /** AVA-31: conversational head motion — speech-driven nods/drift while
+   *  the avatar talks, affirmation nods while the user talks (Head/Neck
+   *  bones, additive world-space; head-only rigs skip it). */
+  speechHead: boolean;
+  /** AVA-31: magnitude multiplier for the speech head motion (0–2; 1 = the
+   *  spec magnitudes; 0 ≡ off). An absolute per-axis cap in the layer
+   *  bounds every setting regardless of this value. */
+  speechGain: number;
 }
 
 export const DEFAULT_GAZE: GazeConfig = {
   auto: true, headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0,
+  speechHead: true, speechGain: 1,
 };
 
 /** ARKit gaze morphs (the fallback path — e.g. arkit52.glb has no bones). */

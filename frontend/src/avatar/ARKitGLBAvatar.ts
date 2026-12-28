@@ -4,6 +4,7 @@ import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { ARKIT_SHAPES, shapeIndex } from "./arkitShapes";
 import { BlinkScheduler } from "./blink";
 import { createBodyAnimator, type BodyAnimator } from "./bodyAnimation";
+import { ConversationalHead } from "./conversationalHead";
 import { DEFAULT_GAZE, GazeController, type GazeConfig, type GazeMode } from "./gaze";
 import { alignWeights, type AvatarRenderer, type AvatarState, type FaceFrame } from "./types";
 
@@ -32,6 +33,11 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   private body: BodyAnimator | null = null;
   /** Gaze layer: eye contact with the camera + manual resting offsets. */
   private gaze: GazeController | null = null;
+  /** AVA-31: conversational head motion (speech-correlated nods/drift,
+   *  listening affirmations) — additive on the Head/Neck bones. */
+  private speechHead: ConversationalHead | null = null;
+  /** AVA-31: live speech loudness (RMS), provided by the app each frame. */
+  private loudnessProvider: (() => number) | null = null;
   private gazeCfg: GazeConfig = { ...DEFAULT_GAZE };
   private camera: THREE.Camera | null = null;
   // Framing facts for the ground-disc placement of full-body characters:
@@ -165,6 +171,11 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     this.gaze.setConfig(this.gazeCfg);
     this.gaze.setEyeAnchor(this.pivot);
     if (this.camera) this.gaze.setCamera(this.camera);
+
+    // AVA-31: conversational head motion on the same rig (probes for the
+    // Head bone; head-only rigs no-op inside).
+    this.speechHead = new ConversationalHead(gltf.scene);
+    this.speechHead.setConfig(this.gazeCfg.speechHead, this.gazeCfg.speechGain);
   }
 
   get gazeMode(): GazeMode | null { return this.gaze?.mode ?? null; }
@@ -177,6 +188,19 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   setGazeConfig(cfg: GazeConfig): void {
     this.gazeCfg = { ...cfg };
     this.gaze?.setConfig(this.gazeCfg);
+    this.speechHead?.setConfig(this.gazeCfg.speechHead, this.gazeCfg.speechGain);
+  }
+
+  /** AVA-31: the avatar's live speech loudness (RMS 0..1), read per frame
+   *  to drive the conversational head layer. */
+  setSpeechLoudnessProvider(fn: () => number): void {
+    this.loudnessProvider = fn;
+  }
+
+  /** AVA-31: the user produced speech (an interim recognizer result) —
+   *  becomes a throttled affirmation nod while listening. */
+  onSpeechBeat(): void {
+    this.speechHead?.onSpeechBeat();
   }
 
   applyFrame(frame: FaceFrame | null): void {
@@ -222,6 +246,13 @@ export class ARKitGLBAvatar implements AvatarRenderer {
 
     // 1. Body clips write bone locals (absolute, per frame).
     this.body?.update(dt);
+
+    // 1.5 (AVA-31): conversational head motion — speech-correlated nods and
+    //     drift, listening affirmations; additive world-space on Head/Neck.
+    //     BEFORE gaze on purpose: gaze then measures the turned head and
+    //     counter-rotates the eyes in the SAME frame — the head turns, the
+    //     eyes hold contact, like a real person.
+    this.speechHead?.update(dt, this.loudnessProvider?.() ?? 0, this.state);
 
     // 2. Gaze solves ON TOP of the fresh clip values (additive, world-space):
     //    eye contact with the camera + manual resting offsets. In morph

@@ -67,6 +67,22 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
       <Row label="Eye pitch" value={cfg.eyePitch} min={-10} max={10}
         onChange={(v) => set({ eyePitch: v })}
         title="Fine resting eye tilt" />
+      <div className="gaze-sep" />
+      <label className="gaze-row" title="AVA-31: small speech-correlated head motion — emphasis nods and slow drift while the avatar talks, affirmation nods while you talk. Nothing while idle or thinking.">
+        <input
+          type="checkbox" checked={cfg.speechHead}
+          onChange={(e) => set({ speechHead: e.target.checked })}
+        />
+        <span>Conversational head motion</span>
+      </label>
+      <label className="gaze-row" title="Magnitude of the conversational head motion (1 = default; capped in code so no setting can misbehave).">
+        <span>Motion amount</span>
+        <input
+          type="range" min={0} max={2} step={0.1} value={cfg.speechGain}
+          onChange={(e) => set({ speechGain: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechGain.toFixed(1)}×</span>
+      </label>
       <div className="gaze-note">
         {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}
       </div>
