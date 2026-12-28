@@ -51,11 +51,16 @@ export interface GazeConfig {
    *  spec magnitudes; 0 ≡ off). An absolute per-axis cap in the layer
    *  bounds every setting regardless of this value. */
   speechGain: number;
+  /** AVA-31: seconds for a nod to dip (lower = snappier; default 0.16). */
+  speechNodDip: number;
+  /** AVA-31: seconds for the head to recover after a nod (lower =
+   *  snappier; default 0.40). */
+  speechNodRecover: number;
 }
 
 export const DEFAULT_GAZE: GazeConfig = {
   auto: true, headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0,
-  speechHead: true, speechGain: 1,
+  speechHead: true, speechGain: 1, speechNodDip: 0.16, speechNodRecover: 0.4,
 };
 
 /** ARKit gaze morphs (the fallback path — e.g. arkit52.glb has no bones). */

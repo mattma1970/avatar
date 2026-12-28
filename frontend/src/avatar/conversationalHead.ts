@@ -14,6 +14,9 @@ import type { AvatarState } from "./types";
  *        z-score against a rolling ~1.6 s baseline — with a minimum gap
  *        (~0.4 s) that GROWS with recent nod density plus a hard rate cap
  *        (6 per 12 s), so the head never bobs even under constant emphasis;
+ *        each nod dips with a small randomly-chosen left/right rotation
+ *        (1.5–3°) so no two nods repeat in a single plane, and the dip /
+ *        recovery times are user-tunable (Gaze panel, persisted);
  *      · smooth settle back to the idle baseline during pauses ≥ ~0.3 s
  *        (sentence gaps read as silence; barge-in/cancel settles for free —
  *        audio stops, the envelope falls, the targets return to zero).
@@ -51,14 +54,21 @@ const GAP_STEP = 0.25;        // …growing by this per recent nod — constant
                               // emphasis degrades to organic spacing, never a bob
 const NOD_WINDOW = 12, NOD_CAP = 6; // hard rate cap: nods per window
 const NOD_MIN = 2, NOD_MAX = 5;     // emphasis nod amplitude (deg, at gain 1)
-const NOD_RISE = 0.12, NOD_FALL = 0.28; // pulse shape (s): quick dip, slower return
+// The nod's dip and recovery times (s) — user-tunable in the Gaze panel and
+// persisted with GazeConfig (AVA-31 judgment: fixed snappy pulses read
+// mechanical; slower defaults + a knob to taste).
+const DEF_NOD_RISE = 0.16, DEF_NOD_FALL = 0.40;
+const NOD_DIP_RANGE = [0.06, 0.5] as const;
+const NOD_RECOVER_RANGE = [0.15, 1.2] as const;
+// Each nod dips with a small randomly-chosen left/right rotation (deg) so
+// they never repeat in a single plane (AVA-31 judgment feedback).
+const NOD_SIDE_MIN = 1.5, NOD_SIDE_MAX = 3;
 const DRIFT_YAW = 3, DRIFT_TILT = 2.5;  // drift range (deg, at gain 1) — turns and
                                         // TILTS only; the pitch axis belongs to nods
 const DRIFT_REPICK_MIN = 1.5, DRIFT_REPICK_MAX = 3.5;     // s between new drift targets
 const DRIFT_RATE = 1.2;       // slow approach (per s): drift reads as life, not steering
 const BEAT_GAP = 2;           // min s between listening affirmations
 const BEAT_MIN = 2, BEAT_MAX = 4;
-const BEAT_RISE = 0.15, BEAT_FALL = 0.35;
 const NECK_FRACTION = 0.3;    // a little in the neck, most in the head
 const AXIS_CAP = 8;           // ABSOLUTE per-axis cap — no setting can exceed it
 
@@ -83,6 +93,9 @@ export class ConversationalHead {
   private lastNod = -1e9;
   private nodT = -1;   // -1 = no pulse live
   private nodAmp = 0;
+  private nodYawAmp = 0; // the nod's random left/right companion rotation
+  private nodRise = DEF_NOD_RISE; // dip time (s, user-tunable)
+  private nodFall = DEF_NOD_FALL; // recovery time (s, user-tunable)
   private nodTimes: number[] = [];
 
   // drift (current / target, degrees — yaw and tilt only; pitch is the
@@ -97,6 +110,7 @@ export class ConversationalHead {
   private beatT = -1;
   private beatAmp = 0;
   private beatOnTilt = false;
+  private beatYawAmp = 0; // affirmation nods get the same side variety
 
   // last applied output (deg, post-gain, post-clamp) — diagnostics + smokes
   private outYaw = 0; private outPitch = 0; private outRoll = 0;
@@ -127,9 +141,11 @@ export class ConversationalHead {
     return { yaw: this.outYaw, pitch: this.outPitch, roll: this.outRoll };
   }
 
-  setConfig(enabled: boolean, gain: number): void {
+  setConfig(enabled: boolean, gain: number, nodDip?: number, nodRecover?: number): void {
     this.enabled = enabled;
     this.gain = clamp(gain, 0, 2);
+    if (nodDip !== undefined) this.nodRise = clamp(nodDip, ...NOD_DIP_RANGE);
+    if (nodRecover !== undefined) this.nodFall = clamp(nodRecover, ...NOD_RECOVER_RANGE);
   }
 
   /** The user produced speech (an interim recognizer result arrived).
@@ -184,6 +200,9 @@ export class ConversationalHead {
         this.nodT = 0;
         // bigger jump over the baseline → bigger nod (NOD_MIN..NOD_MAX)
         this.nodAmp = NOD_MIN + clamp((z - EMPH_Z) / 3.5, 0, 1) * (NOD_MAX - NOD_MIN);
+        // …plus a small random left/right rotation: no two nods in one plane
+        this.nodYawAmp = (Math.random() < 0.5 ? -1 : 1)
+          * (NOD_SIDE_MIN + Math.random() * (NOD_SIDE_MAX - NOD_SIDE_MIN));
       }
     }
 
@@ -213,28 +232,37 @@ export class ConversationalHead {
         this.beatT = 0;
         this.beatAmp = BEAT_MIN + Math.random() * (BEAT_MAX - BEAT_MIN);
         this.beatOnTilt = Math.random() < 0.3; // mostly nods, occasional tilts
+        this.beatYawAmp = (Math.random() < 0.5 ? -1 : 1)
+          * (NOD_SIDE_MIN + Math.random() * (NOD_SIDE_MAX - NOD_SIDE_MIN));
       }
     }
 
     // ---- pulses -------------------------------------------------------------
-    let nodPitch = 0;
+    // One shape for every pulse (emphasis + affirmations), driven by the
+    // user-tunable dip/recovery times; each nod carries its own small
+    // random left/right rotation so no two nods repeat in a single plane.
+    let nodPitch = 0, nodYaw = 0;
     if (this.nodT >= 0) {
       this.nodT += dt;
-      if (this.nodT >= NOD_RISE + NOD_FALL) this.nodT = -1;
-      else nodPitch = -this.nodAmp * (this.nodT < NOD_RISE
-        ? this.nodT / NOD_RISE
-        : 1 - (this.nodT - NOD_RISE) / NOD_FALL);
+      if (this.nodT >= this.nodRise + this.nodFall) this.nodT = -1;
+      else {
+        const s = this.nodT < this.nodRise
+          ? this.nodT / this.nodRise
+          : 1 - (this.nodT - this.nodRise) / this.nodFall;
+        nodPitch = -this.nodAmp * s;
+        nodYaw = this.nodYawAmp * s;
+      }
     }
-    let beatPitch = 0, beatRoll = 0;
+    let beatPitch = 0, beatRoll = 0, beatYaw = 0;
     if (this.beatT >= 0) {
       this.beatT += dt;
-      if (this.beatT >= BEAT_RISE + BEAT_FALL) this.beatT = -1;
+      if (this.beatT >= this.nodRise + this.nodFall) this.beatT = -1;
       else {
-        const s = this.beatT < BEAT_RISE
-          ? this.beatT / BEAT_RISE
-          : 1 - (this.beatT - BEAT_RISE) / BEAT_FALL;
+        const s = this.beatT < this.nodRise
+          ? this.beatT / this.nodRise
+          : 1 - (this.beatT - this.nodRise) / this.nodFall;
         if (this.beatOnTilt) beatRoll = this.beatAmp * s;
-        else beatPitch = -this.beatAmp * s;
+        else { beatPitch = -this.beatAmp * s; beatYaw = this.beatYawAmp * s; }
       }
     }
 
@@ -243,7 +271,7 @@ export class ConversationalHead {
       this.outYaw = 0; this.outPitch = 0; this.outRoll = 0;
       return; // nothing is written; the next mixer write resets the bone
     }
-    this.outYaw = clamp(this.dYaw * this.gain, -AXIS_CAP, AXIS_CAP);
+    this.outYaw = clamp((this.dYaw + nodYaw + beatYaw) * this.gain, -AXIS_CAP, AXIS_CAP);
     this.outPitch = clamp((nodPitch + beatPitch) * this.gain, -AXIS_CAP, AXIS_CAP);
     this.outRoll = clamp((this.dTilt + beatRoll) * this.gain, -AXIS_CAP, AXIS_CAP);
     this.applyWorldAdditive(this.head, this.outYaw, this.outPitch, this.outRoll);

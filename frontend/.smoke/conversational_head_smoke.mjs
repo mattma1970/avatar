@@ -230,6 +230,71 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
     chk(p2 <= 8.5 && p2 >= Math.min(1.9 * p1, 7.9),
       `U10 gain 2: nod ${p2.toFixed(2)} deg vs ${p1.toFixed(2)} at gain 1 — 2x, capped at 8`);
   }
+  // U11 — each nod dips with a small random left/right rotation (1.5–3 deg):
+  // the cap holds, the rotation is meaningful, and BOTH directions occur.
+  {
+    const rig = mkRig();
+    const layer = new ConversationalHead(rig.root);
+    layer.setConfig(true, 1);
+    const samples = [];
+    for (let t = 0; t < 26; t += DT) {
+      const loud = t >= 4 && (t - 4) % 1.4 < 0.05 ? 0.5 : 0.2;
+      layer.update(DT, loud, "speaking");
+      const { yaw, pitch, roll } = layer.lastOutput;
+      samples.push({ t, yaw, pitch, roll });
+    }
+    // Nod peaks: pitch minima below -1.5. The yaw pulse = yaw at the peak
+    // minus yaw just before the dip (removes the slow drift trend).
+    const nods = [];
+    for (let i = 2; i < samples.length; i++) {
+      if (samples[i].t < 4 || samples[i].pitch >= -1.5 || samples[i - 1].pitch < -1.5) continue;
+      let j = i, best = samples[i].pitch;
+      for (let k = i; k < Math.min(i + 60, samples.length); k++) {
+        if (samples[k].pitch < best) { best = samples[k].pitch; j = k; }
+      }
+      const start = Math.max(0, i - 3);
+      nods.push(samples[j].yaw - samples[start].yaw);
+    }
+    const maxYaw = nods.length ? Math.max(...nods.map(Math.abs)) : 0;
+    chk(nods.length >= 5, `U11 enough nods to judge variety (${nods.length})`);
+    chk(maxYaw >= 1.0 && maxYaw <= 3.6,
+      `U11 side rotation meaningful and capped (max ${maxYaw.toFixed(2)} deg, 1.5-3 by design)`);
+    chk(nods.some((y) => y > 0.7) && nods.some((y) => y < -0.7),
+      `U11 both directions occur (${nods.filter((y) => y > 0.7).length} right / ${nods.filter((y) => y < -0.7).length} left)`);
+  }
+
+  // U12 — the dip and recovery times are controllable and scale the pulse.
+  {
+    const spike = (t) => (t >= 3 && t < 3.05 ? 0.5 : 0.2);
+    const measure = (dip, recover) => {
+      const rig = mkRig();
+      const layer = new ConversationalHead(rig.root);
+      layer.setConfig(true, 1, dip, recover);
+      const samples = [];
+      for (let t = 0; t < 8; t += DT) {
+        layer.update(DT, spike(t), "speaking");
+        samples.push({ t, pitch: layer.lastOutput.pitch });
+      }
+      const i0 = samples.findIndex((s) => s.t >= 3 && s.pitch < -0.2);
+      if (i0 < 0) return { dip: 99, recover: 99 };
+      let j = i0, best = samples[i0].pitch;
+      for (let k = i0; k < samples.length; k++) {
+        if (samples[k].pitch < best) { best = samples[k].pitch; j = k; }
+      }
+      let k = j;
+      while (k < samples.length && Math.abs(samples[k].pitch) > 0.3) k++;
+      return {
+        dip: samples[j].t - samples[i0].t,
+        recover: k < samples.length ? samples[k].t - samples[j].t : 99,
+      };
+    };
+    const fast = measure(0.08, 0.2);
+    const slow = measure(0.4, 0.9);
+    chk(fast.dip <= 0.14 && slow.dip >= 0.38 && slow.dip / fast.dip >= 2.5,
+      `U12 dip time scales with the control (fast ${fast.dip.toFixed(2)}s vs slow ${slow.dip.toFixed(2)}s)`);
+    chk(fast.recover <= 0.32 && slow.recover >= 0.75,
+      `U12 recovery time scales with the control (fast ${fast.recover.toFixed(2)}s vs slow ${slow.recover.toFixed(2)}s)`);
+  }
 }
 
 // ======================== integration: real Matt rig =======================

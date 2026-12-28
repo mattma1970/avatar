@@ -175,7 +175,8 @@ export class ARKitGLBAvatar implements AvatarRenderer {
     // AVA-31: conversational head motion on the same rig (probes for the
     // Head bone; head-only rigs no-op inside).
     this.speechHead = new ConversationalHead(gltf.scene);
-    this.speechHead.setConfig(this.gazeCfg.speechHead, this.gazeCfg.speechGain);
+    this.speechHead.setConfig(this.gazeCfg.speechHead, this.gazeCfg.speechGain,
+      this.gazeCfg.speechNodDip, this.gazeCfg.speechNodRecover);
   }
 
   get gazeMode(): GazeMode | null { return this.gaze?.mode ?? null; }
@@ -188,7 +189,8 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   setGazeConfig(cfg: GazeConfig): void {
     this.gazeCfg = { ...cfg };
     this.gaze?.setConfig(this.gazeCfg);
-    this.speechHead?.setConfig(this.gazeCfg.speechHead, this.gazeCfg.speechGain);
+    this.speechHead?.setConfig(this.gazeCfg.speechHead, this.gazeCfg.speechGain,
+      this.gazeCfg.speechNodDip, this.gazeCfg.speechNodRecover);
   }
 
   /** AVA-31: the avatar's live speech loudness (RMS 0..1), read per frame

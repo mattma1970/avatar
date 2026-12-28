@@ -83,6 +83,22 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechGain.toFixed(1)}×</span>
       </label>
+      <label className="gaze-row" title="How quickly a nod dips down, in seconds — lower is snappier.">
+        <span>Nod speed</span>
+        <input
+          type="range" min={0.06} max={0.5} step={0.02} value={cfg.speechNodDip}
+          onChange={(e) => set({ speechNodDip: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodDip.toFixed(2)}s</span>
+      </label>
+      <label className="gaze-row" title="How quickly the head comes back up after a nod, in seconds — lower is snappier.">
+        <span>Nod recovery</span>
+        <input
+          type="range" min={0.15} max={1.2} step={0.05} value={cfg.speechNodRecover}
+          onChange={(e) => set({ speechNodRecover: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodRecover.toFixed(2)}s</span>
+      </label>
       <div className="gaze-note">
         {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}
       </div>
