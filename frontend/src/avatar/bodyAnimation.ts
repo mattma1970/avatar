@@ -14,13 +14,24 @@ import type { AvatarState } from "./types";
  * State machine (driven by AvatarRenderer.setState, i.e. the agent UX):
  *   idle/listening/speaking -> the idle loop (body calm while the face
  *     works; procedural sway adds life on top)
- *   thinking               -> the thinking loop (e.g. Distracted / NailIdle)
- * plus occasional one-shot GESTURES fired from idle/listening only
- * (crossfade out early, never during speaking/thinking). Natural gesture
- * completion settles back into the loop with an EASED, longer blend
- * (GESTURE_EXIT) — the gesture packs and the idle clip do not share a
- * rest pose, and a quick constant-velocity fade from the clamped end
- * pose reads robotic (AVA-21).
+ *   thinking               -> the thinking loop (e.g. Distracted); with no
+ *     thinking clip the idle loop simply continues (AfroMale: NailIdle is
+ *     a bored GESTURE, not thinking — the gaze layer carries the thinking
+ *     look-away)
+ * plus occasional one-shot GESTURES — bored flourishes that fire only after
+ * GESTURE_IDLE_DELAY seconds of TRUE idle; speaking/listening/thinking
+ * pause and reset the clock, so they never fire while the character is
+ * talking or the user is speaking. Two gesture mechanisms, selected by
+ * ASSET (AVA-29): when the animation source ships <name>_Add variants
+ * (quaternion deltas, identity at both endpoints — e.g.
+ * AfroMale_additive.glb), gestures play as ADDITIVE layers over the
+ * UNINTERRUPTED base loop — entry/exit are weight fades, no pose handoff,
+ * no bridge. Otherwise the gesture action takes over the mixer and the
+ * AVA-21/22 machinery applies: an import-time bridge warps each clip's
+ * head/tail onto the idle rest pose (the gesture packs and the idle clip
+ * do not share one), and natural completion settles back into the loop
+ * with an eased, longer blend (GESTURE_EXIT) — a quick constant-velocity
+ * fade from the clamped end pose reads robotic (AVA-21).
  *
  * Blendshapes are untouched: the clips have zero morph tracks (verified:
  * paths are translation/rotation/scale only), so lip sync and blinks —
@@ -53,11 +64,18 @@ const KNOWN_CHARACTERS: Record<string, BodyClipMapping> = {
     thinking: "Distracted",
     gestures: ["ArmStretch", "NeckStretch", "Swipe", "Texting"],
   },
+  // AVA-29: AfroMale ships an additive sibling (originals + `_Add`
+  // variants), so its gestures are additive layers — and its base idle is
+  // DwarfIdle, which is BASE motion: it can never be applied additively
+  // (roles come from this mapping alone). AVA-29 review: NailIdle is a
+  // BORED GESTURE (like ArmStretch — a 50/50 pick after a true-idle quiet
+  // stretch), NOT the thinking clip; with no thinking clip the idle loop
+  // simply continues while the gaze layer carries the thinking look-away.
   "/characters/AfroMale/AfroMale.glb": {
-    animUrl: "/characters/AfroMale/AfroMaleAnimationsv3.glb",
-    idle: "Still",
-    thinking: "NailIdle",
-    gestures: ["HeadNod", "ArmStretch", "DwarfIdle"],
+    animUrl: "/characters/AfroMale/AfroMale_additive.glb",
+    idle: "DwarfIdle",
+    thinking: "",
+    gestures: ["ArmStretch", "NailIdle"],
   },
 };
 
@@ -74,7 +92,12 @@ export function resolveBodyClips(characterUrl: string): BodyClipMapping | null {
   const m = /^\/characters\/([^/]+)\/([^/]+)\.glb$/.exec(characterUrl);
   if (!m) return null;
   return {
-    animUrl: `/characters/${m[1]}/${m[2]}Animations.glb`,
+    // AVA-29: probe the additive sibling FIRST — <name>_additive.glb
+    // (originals + `_Add` variants) selects the additive gesture path.
+    // createBodyAnimator falls back to the plain Animations GLB when the
+    // sibling does not exist, so characters without an additive export
+    // keep the bridge path.
+    animUrl: `/characters/${m[1]}/${m[2]}_additive.glb`,
     // Provisional names; finalized against the real clip list after load.
     idle: "Still",
     thinking: "",
@@ -82,17 +105,31 @@ export function resolveBodyClips(characterUrl: string): BodyClipMapping | null {
   };
 }
 
+/** AVA-29: the plain-GLB URL a failed additive-sibling probe falls back to
+ *  (exported for the convention smoke — createBodyAnimator uses it when a
+ *  probed `<name>_additive.glb` does not exist). */
+export function conventionFallbackUrl(animUrl: string): string {
+  return animUrl.replace(/_additive\.glb$/, "Animations.glb");
+}
+
 /** Finalize a convention mapping against the clips that actually loaded. */
 function finalizeMapping(mapping: BodyClipMapping, clipNames: string[]): BodyClipMapping | null {
-  if (clipNames.some((n) => /still/i.test(n))) {
+  // AVA-29: `_Add` variants pair with their originals by name — roles are
+  // inferred from the ORIGINAL names only (a `Still_Add` is not an idle
+  // candidate, and an `_Add` suffix does not imply "gesture": base clips
+  // like Still/NailIdle can carry variants too, which stay unused).
+  const names = clipNames.filter((n) => !/_Add$/.test(n));
+  if (names.some((n) => /still/i.test(n))) {
+    const idle = names.find((n) => /still/i.test(n)) ?? mapping.idle;
+    const thinking = names.find((n) => /distract|think|ponder/i.test(n))
+      ?? names.find((n) => /idle/i.test(n) && !/still/i.test(n)) ?? "";
     return {
       ...mapping,
-      idle: clipNames.find((n) => /still/i.test(n)) ?? mapping.idle,
-      thinking: clipNames.find((n) => /distract|think|ponder/i.test(n))
-        ?? clipNames.find((n) => /idle/i.test(n) && !/still/i.test(n)) ?? "",
-      gestures: clipNames.filter((n) =>
+      idle,
+      thinking,
+      gestures: names.filter((n) =>
         !/still/i.test(n) && !/sit/i.test(n)
-        && n !== mapping.thinking && !/^(Head|Eye|Blink)/i.test(n)),
+        && n !== thinking && !/^(Head|Eye|Blink)/i.test(n)),
     };
   }
   return null; // no idle clip to anchor on — leave the body unanimated
@@ -148,7 +185,12 @@ export function rebindClips(
 const STATE_FADE = 0.4;       // seconds for state-clip crossfades
 const GESTURE_FADE = 0.35;    // seconds to fade into a gesture
 const GESTURE_CAP = 10;       // seconds max a one-shot gesture may run
-const GESTURE_GAP = [15, 35]; // seconds in idle/listening before a gesture
+/** Seconds of TRUE idle before a bored gesture fires (AVA-29 review: flat,
+ *  configurable — not random). The clock only runs in the idle state;
+ *  speaking/listening/thinking pause AND reset it, so a bored gesture never
+ *  fires while the character is talking or the user holds the mic. Knob
+ *  home for a UI control: AVA-14. */
+export const GESTURE_IDLE_DELAY = 15;
 // Seamless looping: RPM clips are NOT authored to wrap cleanly (Matt's
 // "Still": its first keyframe is a ~6° pose spike vs its end pose — a hard
 // LoopRepeat snaps the head for 1-2 frames every 6.03 s, painfully visible
@@ -270,11 +312,15 @@ export class BodyAnimator {
   private idleClip: THREE.AnimationClip | null = null;
   private thinkingClip: THREE.AnimationClip | null = null;
   private gestureClips: THREE.AnimationClip[] = [];
+  /** AVA-29: gestures are additive delta layers (asset-selected via `_Add`
+   *  variants) — the base loop never stops under a gesture. Public read for
+   *  diagnostics + smokes. */
+  readonly gesturesAdditive: boolean = false;
   private current: THREE.AnimationAction | null = null;
   private gesture: THREE.AnimationAction | null = null;
   private gestureT = 0;
   private gestureCap = 0;
-  private nextGestureIn = BodyAnimator.gapDelay();
+  private nextGestureIn = GESTURE_IDLE_DELAY;
   private state: AvatarState = "idle";
   // Active gesture-exit crossfade (null outside one): the weights are mixer
   // fadeIn/fadeOut interpolants; this struct only tracks WHEN to finish and
@@ -301,10 +347,43 @@ export class BodyAnimator {
     this.gestureClips = mapping.gestures
       .map((n) => this.clipByName.get(n))
       .filter((c): c is THREE.AnimationClip => !!c);
+    // AVA-29: additive gesture selection — asset-driven. If the animation
+    // source carries <name>_Add variants (quaternion deltas, identity at
+    // both endpoints), the wired gestures play as additive layers over the
+    // base loop instead of taking over the mixer. Roles come from the
+    // mapping alone — base clips (idle/thinking) are never additive; a
+    // wired gesture without an `_Add` variant is warned and skipped, never
+    // silently bridged alongside additive siblings.
+    const additiveVariants = new Map<string, THREE.AnimationClip>();
+    for (const clip of clips) {
+      const base = /^(.*)_Add$/.exec(clip.name)?.[1];
+      if (base && !additiveVariants.has(base)) additiveVariants.set(base, clip);
+    }
+    if (additiveVariants.size > 0 && this.gestureClips.length > 0) {
+      const baseRoles = new Set(
+        [this.idleClip?.name, this.thinkingClip?.name].filter((n): n is string => !!n),
+      );
+      const additiveReady = this.gestureClips.filter(
+        (c) => !baseRoles.has(c.name) && additiveVariants.has(c.name),
+      );
+      if (additiveReady.length > 0) {
+        this.gesturesAdditive = true;
+        for (const c of this.gestureClips) {
+          if (additiveReady.includes(c)) continue;
+          const why = baseRoles.has(c.name)
+            ? "is a base clip (idle/thinking) — base clips are never additive"
+            : `has no "${c.name}_Add" variant — no silent fallback to the bridge`;
+          console.warn(`[BodyAnimator] gesture "${c.name}" ${why}; skipped`);
+        }
+        this.gestureClips = additiveReady.map((c) => additiveVariants.get(c.name)!);
+      }
+    }
     // AVA-22: import-time rest-pose bridge — gestures start and end where
     // idle lives (entry crosses ~0 deg; the natural return is carried by the
     // clip's own authored tail). Pure: gestureClips become new clips.
-    if (this.idleClip && this.gestureClips.length > 0) {
+    // Normal-mode gestures only: additive deltas are already identity at
+    // their endpoints — there is nothing to bridge.
+    if (this.idleClip && this.gestureClips.length > 0 && !this.gesturesAdditive) {
       this.gestureClips = bridgeClipsToRest(this.gestureClips, this.idleClip);
     }
 
@@ -320,9 +399,10 @@ export class BodyAnimator {
   get active(): boolean { return !!this.idleClip; }
 
   /** Named body phase for the HUD ("gesture:ArmStretch",
-   *  "settle:ArmStretch→Still", "loop:Still"). */
+   *  "settle:ArmStretch→Still", "loop:Still"). AVA-29: additive layers
+   *  report their base gesture name (the _Add suffix is an asset detail). */
   get phaseLabel(): string {
-    if (this.gesture) return `gesture:${this.gesture.getClip().name}`;
+    if (this.gesture) return `gesture:${this.gesture.getClip().name.replace(/_Add$/, "")}`;
     if (this.exitBlend) return `settle:${this.exitBlend.out.getClip().name}→${this.currentLoopClip?.name ?? "?"}`;
     return `loop:${this.currentLoopClip?.name ?? "-"}`;
   }
@@ -330,9 +410,22 @@ export class BodyAnimator {
   setState(state: AvatarState): void {
     if (state === this.state) return;
     this.state = state;
-    this.nextGestureIn = BodyAnimator.gapDelay();
-    // A new utterance interrupts a gesture immediately.
-    if (this.gesture) { this.endGesture(0.3); return; }
+    // ANY activity (speaking, thinking, the user holding the mic) resets
+    // the bored-gesture clock to the full quiet stretch (AVA-29 review).
+    this.nextGestureIn = GESTURE_IDLE_DELAY;
+    // A new utterance interrupts a gesture immediately. An ADDITIVE layer
+    // (AVA-29) just fades out fast and the state switch proceeds as normal
+    // — the base loop was never displaced. Bridge gestures own the mixer
+    // and hand it back via the interrupt crossfade.
+    if (this.gesture) {
+      if (this.gesturesAdditive) {
+        this.endGesture(EXIT_SNAP);
+        this.playState(STATE_FADE);
+      } else {
+        this.endGesture(0.3);
+      }
+      return;
+    }
     // Mid-settle: compress the exit to a quick linear catch-up; the state
     // change itself applies when the settle completes (finishExitBlend ->
     // playState — a no-op when the state did not change).
@@ -348,6 +441,9 @@ export class BodyAnimator {
     // keeps a bad final runtime sample from being written at full weight.
     // Keep this guard for every added gesture; see characters/README.md and
     // .smoke/head_glitch_hunt.mjs (regression: AfroMale DwarfIdle/HeadNod).
+    // AVA-29: applies to additive gestures too — their terminal delta is
+    // identity by the asset gate, but the same runtime-sample protection
+    // stays; the freeze just starts the fade one frame early.
     if (this.gesture && this.gesture.isRunning()
         && this.gesture.time + dt >= this.gesture.getClip().duration - 1e-6) {
       this.gesture.paused = true;
@@ -359,8 +455,11 @@ export class BodyAnimator {
     // hand off to the other twin (fresh from t=0) over LOOP_XFADE — the
     // clip's end->start discontinuity blends through instead of snapping.
     // (Skipped during an exit settle: fadeIn/fadeOut interpolants would
-    // fight the manual weights on the same actions.)
-    if (!this.gesture && !this.exitBlend && this.currentLoopClip && this.current
+    // fight the manual weights on the same actions.) AVA-29: NOT skipped
+    // during an ADDITIVE gesture — the base loop must keep wrapping under
+    // the delta layer; a gesture can outlast the loop period (ArmStretch
+    // 8.9 s vs DwarfIdle's 8.3 s wrap).
+    if ((!this.gesture || this.gesturesAdditive) && !this.exitBlend && this.currentLoopClip && this.current
         && this.loopActions.has(this.current)) {
       const clip = this.currentLoopClip;
       const xfade = Math.min(LOOP_XFADE, clip.duration / 4);
@@ -382,7 +481,12 @@ export class BodyAnimator {
       }
       return;
     }
-    if (!this.exitBlend && (this.state === "idle" || this.state === "listening") && this.gestureClips.length > 0) {
+    // Bored gestures need TRUE idle (AVA-29 review): the clock only runs in
+    // the idle state — listening (the user holds the mic), speaking and
+    // thinking pause it, and every state change RESETS it (setState). A
+    // gesture therefore cannot fire while the character is talking or the
+    // user is speaking.
+    if (!this.exitBlend && this.state === "idle" && this.gestureClips.length > 0) {
       this.nextGestureIn -= dt;
       if (this.nextGestureIn <= 0) this.startGesture();
     }
@@ -393,14 +497,15 @@ export class BodyAnimator {
     this.mixer.uncacheRoot(this.mixer.getRoot());
   }
 
-  private static gapDelay(): number {
-    return GESTURE_GAP[0] + Math.random() * (GESTURE_GAP[1] - GESTURE_GAP[0]);
-  }
-
-  private actionFor(clip: THREE.AnimationClip | null, loop: boolean): THREE.AnimationAction {
+  private actionFor(
+    clip: THREE.AnimationClip | null, loop: boolean, blendMode?: THREE.AnimationBlendMode,
+  ): THREE.AnimationAction {
     let a = this.actions.get(clip!);
     if (!a) {
-      a = this.mixer.clipAction(clip!);
+      // AVA-29: the blend mode is chosen per USE at action creation (three
+      // caches actions per clip+root) — additive gesture layers never
+      // mutate the loaded clip objects.
+      a = this.mixer.clipAction(clip!, undefined, blendMode);
       this.actions.set(clip!, a);
     }
     if (loop) a.setLoop(THREE.LoopRepeat, Infinity);
@@ -433,11 +538,21 @@ export class BodyAnimator {
 
   private startGesture(): void {
     const clip = this.gestureClips[Math.floor(Math.random() * this.gestureClips.length)];
-    const a = this.actionFor(clip, false);
+    const a = this.actionFor(
+      clip, false, this.gesturesAdditive ? THREE.AdditiveAnimationBlendMode : undefined);
     this.gesture = a;
     this.gestureT = 0;
     this.gestureCap = Math.min(clip.duration, GESTURE_CAP) + 0.3;
-    this.nextGestureIn = BodyAnimator.gapDelay(); // for after it ends
+    if (this.gesturesAdditive) {
+      // AVA-29: the base loop keeps playing at full weight — the gesture is
+      // a delta layer ramping in from true zero. No base fade-out, no pose
+      // handoff; entry and exit are the weight fades alone.
+      a.reset().play();
+      a.setEffectiveWeight(1); // base weight for the fadeIn ramp — actions are
+      // CACHED per clip: never inherit a base poisoned by a previous fade.
+      a.fadeIn(GESTURE_FADE);
+      return;
+    }
     for (const act of this.loopActions) act.fadeOut(GESTURE_FADE);
     this.loopActions.clear();
     this.currentLoopClip = null;
@@ -452,6 +567,22 @@ export class BodyAnimator {
   private endGesture(fade: number): void {
     const outgoing = this.gesture;
     this.gesture = null;
+    // Re-arm the bored-gesture clock from THIS gesture's end: the next one
+    // waits a full quiet stretch after the character last did something
+    // (AVA-29 review; state changes reset it further via setState).
+    this.nextGestureIn = GESTURE_IDLE_DELAY;
+    if (this.gesturesAdditive) {
+      // AVA-29: nothing to crossfade back into — the base loop never
+      // stopped. The delta layer's endpoints are identity, so the fade
+      // eases an already-zero displacement. Restore the cached action's
+      // base weight for its next use (the AVA-21 reuse-poisoning rule).
+      if (outgoing) {
+        outgoing.stopFading();
+        outgoing.setEffectiveWeight(1);
+        outgoing.fadeOut(fade);
+      }
+      return;
+    }
     if (outgoing && fade >= GESTURE_EXIT) {
       // Natural completion (or cap): slow interpolant crossfade back into
       // the loop. Post-bridge the pose gap is ~0.5 deg — a plain linear
@@ -544,17 +675,30 @@ export async function createBodyAnimator(
 ): Promise<BodyAnimator | null> {
   const mapping = resolveBodyClips(characterUrl);
   if (!mapping) return null;
+  const known = KNOWN_CHARACTERS[characterUrl];
   let clips: THREE.AnimationClip[];
   try {
     clips = await loadClips(mapping.animUrl);
   } catch (e) {
-    console.info("[BodyAnimator] no body animation for", characterUrl,
-      "—", e instanceof Error ? e.message : e);
-    return null;
+    // AVA-29: the convention probe prefers an additive sibling; when it
+    // does not exist, fall back to the plain Animations GLB (the bridge
+    // path) — a character without an additive export must keep working.
+    // Cataloged (KNOWN_CHARACTERS) URLs have no fallback: a missing asset
+    // there is a real gap, not a probe miss.
+    const fallback = known ? null : conventionFallbackUrl(mapping.animUrl);
+    let loaded: THREE.AnimationClip[] | null = null;
+    if (fallback && fallback !== mapping.animUrl) {
+      try { loaded = await loadClips(fallback); } catch { /* probe miss */ }
+    }
+    if (!loaded) {
+      console.info("[BodyAnimator] no body animation for", characterUrl,
+        "—", e instanceof Error ? e.message : e);
+      return null;
+    }
+    clips = loaded;
   }
   if (clips.length === 0) return null;
 
-  const known = KNOWN_CHARACTERS[characterUrl];
   const finalMapping = known ?? finalizeMapping(mapping, clips.map((c) => c.name));
   if (!finalMapping) return null;
 
@@ -563,7 +707,8 @@ export async function createBodyAnimator(
   console.info(
     `[BodyAnimator] ${characterUrl}: ${clips.length} clips, ` +
     `idle="${finalMapping.idle}", thinking="${finalMapping.thinking || "(idle clip)"}", ` +
-    `gestures=[${finalMapping.gestures.join(", ")}]; ` +
+    `gestures=[${finalMapping.gestures.join(", ")}]` +
+    (animator.gesturesAdditive ? " (additive layers)" : "") + "; " +
     `bound ${bound}/${total} tracks to the character rig`);
   return animator;
 }

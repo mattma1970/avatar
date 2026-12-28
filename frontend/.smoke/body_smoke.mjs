@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
-  BodyAnimator, rebindClips, resolveBodyClips,
+  BodyAnimator, rebindClips, resolveBodyClips, conventionFallbackUrl,
 } from "./bodyAnimation.bundle.mjs";
 
 const animPath = "public/characters/Matt/MattAnimations.glb";
@@ -67,7 +67,7 @@ const step = (seconds) => {
 const headBefore = byName.get("Head").quaternion.clone();
 const hipsYBefore = byName.get("Hips").position.y;
 
-// idle for up to 90s — a gesture must fire (gap is 15-35s)
+// idle for up to 90s — a gesture must fire (idle delay is 15s flat)
 let gestureFired = false;
 let i = 0;
 for (; i < 90 * 60 && !gestureFired; i++) {
@@ -102,8 +102,13 @@ if (Math.abs(hipsYAfter - hipsYBefore) < 1e-4) throw new Error("no body motion r
 
 // --- convention fallback (pure function) -----------------------------------
 const conv = resolveBodyClips("/characters/SomeoneElse/SomeoneElse.glb");
-if (!conv || conv.animUrl !== "/characters/SomeoneElse/SomeoneElseAnimations.glb") {
+// AVA-29: the convention probe prefers the additive sibling; the plain
+// Animations GLB is createBodyAnimator's fallback when it does not exist.
+if (!conv || conv.animUrl !== "/characters/SomeoneElse/SomeoneElse_additive.glb") {
   throw new Error("convention mapping broken");
+}
+if (conventionFallbackUrl(conv.animUrl) !== "/characters/SomeoneElse/SomeoneElseAnimations.glb") {
+  throw new Error("additive-sibling fallback URL broken");
 }
 if (resolveBodyClips("/characters/arkit52.glb") !== null) throw new Error("head-only must be null");
 
