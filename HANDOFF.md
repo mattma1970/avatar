@@ -24,6 +24,14 @@ and an inverted pitch sign in the Euler convention. All committed (HEAD
 layers against the real Matt rig + clips: frontend/.smoke/body_smoke.mjs +
 gaze_smoke.mjs (node + esbuild bundles; regen via .gitignore comment).
 NOT yet judged in a browser by the user.
+AVA-29 (2026-12-28) re-based the gesture layer: characters whose animation
+source carries `<clip>_Add` variants (AfroMale_additive.glb — quaternion
+deltas, identity at both endpoints, self@t0 convention) play gestures as
+ADDITIVE layers over an uninterrupted base loop (AfroMale's base is now
+DwarfIdle) — no rest-pose bridge, no exit crossfade; Matt keeps the
+AVA-21/22 bridge path until it ships its own additive sibling (AVA-30).
+Gate: .smoke/additive_gesture_smoke.mjs; convention + guards documented in
+frontend/public/characters/README.md.
 Session 2 delivered, in order: RPM character support (multi-morph-mesh
 driving + head framing, Matt + AfroMale), Kokoro voice selector (28 packs),
 A2F expressiveness (actor presets + tuning panel + saved custom actors),
@@ -494,6 +502,9 @@ already handles sparse frame arrival).
    scripts/face_report.py on any pair for numbers. For the body layer: pick
    Matt, watch idle -> thinking (Distracted) -> speaking crossfades, wait
    15-35 s for a gesture, zoom out (feet land on the ground disc now).
+   AfroMale (AVA-29): the base loop is DwarfIdle and the gestures (HeadNod,
+   ArmStretch) fire as additive layers over it — watch for pops at gesture
+   start/end (there should be none; the judgment sitting is AVA-29's).
 4. Immediate queue: tracked in Linear — AVA-12 judgment sitting first
    (Matt vs arkit52, body + gaze in play), then the NIM auditions
    project (AVA-2/3 — restarts the NIM), then Level 2 streaming

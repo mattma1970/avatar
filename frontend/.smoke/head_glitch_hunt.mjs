@@ -3,14 +3,14 @@
  * frames where the head glitches."
  *
  * Reproduces the FULL head pipeline headlessly: real character rig hierarchy
- * (bind pose from the GLB JSON) + real clips through the (bridged)
- * BodyAnimator + the real GazeController with the app's home camera —
- * the same update order as ARKitGLBAvatar.update (mixer -> gaze).
- * Sway is excluded by construction (a pure function of elapsed time on
- * the pivot — continuous).
+ * (bind pose from the GLB JSON) + real clips through the BodyAnimator (the
+ * bridge path on Matt, the AVA-29 additive layers on AfroMale) + the real
+ * GazeController with the app's home camera — the same update order as
+ * ARKitGLBAvatar.update (mixer -> gaze). Sway is excluded by construction
+ * (a pure function of elapsed time on the pivot — continuous).
  *
  * Tracks the HEAD bone's local + world quaternion per frame across a
- * forced NeckStretch: tail warp -> clip end -> settle -> pure idle, and
+ * forced gesture: tail warp -> clip end -> settle -> pure idle, and
  * flags few-frame discontinuities.
  */
 import { readFileSync } from "node:fs";
@@ -28,10 +28,12 @@ const CHARS = {
     anim: "public/characters/Matt/MattAnimations.glb",
     idle: "Still", thinking: "Distracted",
   },
+  // AVA-29: AfroMale is the additive-path fixture — DwarfIdle is the BASE
+  // loop, HeadNod/ArmStretch fire as additive layers over it.
   afromale: {
     char: "public/characters/AfroMale/AfroMale.glb",
-    anim: "public/characters/AfroMale/AfroMaleAnimationsv3.glb",
-    idle: "Still", thinking: "NailIdle",
+    anim: "public/characters/AfroMale/AfroMale_additive.glb",
+    idle: "DwarfIdle", thinking: "NailIdle",
   },
 };
 const CH = CHARS[process.argv[4] ?? "matt"];
@@ -70,6 +72,7 @@ const { clips: rebound } = rebindClips(clips, root);
 const animator = new BodyAnimator(root, rebound, {
   animUrl: "x", idle: CH.idle, thinking: CH.thinking, gestures: [GESTURE],
 });
+const additive = animator.gesturesAdditive; // AVA-29: fixture path selector
 
 // --- gaze: camera per the app's poses (argv: "home" | "far" | "left" | "right" | "high") --
 const CAM = process.argv[3] ?? "home";
@@ -169,16 +172,21 @@ for (let cycle = 0; cycle < cycles; cycle++) {
 }
 
 // --- mechanism identification: what is the mixer actually writing? -----------
-console.log("\nboundary pose forensics (angle of the actual written head vs candidates, deg):");
-const endI = frames.map((f) => f.gesture).lastIndexOf(true);
-for (let i = endI + 1; i <= Math.min(endI + 8, frames.length - 1); i++) {
-  const f = frames[i];
-  const idleTwin = stillHeadAt(f.innT);
-  const w = f.innW;
-  const correct = new THREE.Quaternion()
-    .slerpQuaternions(gestureEndHead, idleTwin, Math.min(1, w / Math.max(outWTotal(f), w)));
-  const D = (q) => THREE.MathUtils.radToDeg(f.preQ.angleTo(q)).toFixed(2).padStart(6);
-  console.log(`  f${i} innW ${w.toFixed(3)} innT ${f.innT.toFixed(3)} | vs gestureEnd ${D(gestureEndHead)} | vs idleTwin@t ${D(idleTwin)} | vs bind ${D(bindHeadQ)} | vs 50/50 ${D(new THREE.Quaternion().slerpQuaternions(gestureEndHead, idleTwin, 0.5))} | vs rawNeckEnd ${D(sampleHead(clipRawNeck, clipRawNeck.duration))}`);
+// (Bridge path only: the slerp-forensics compare the written head against
+// the bridged terminal pose and the idle twin. AVA-29 additive layers have
+// no settle/crossfade to dissect — their boundary story is the spike gate.)
+if (!additive) {
+  console.log("\nboundary pose forensics (angle of the actual written head vs candidates, deg):");
+  const endI = frames.map((f) => f.gesture).lastIndexOf(true);
+  for (let i = endI + 1; i <= Math.min(endI + 8, frames.length - 1); i++) {
+    const f = frames[i];
+    const idleTwin = stillHeadAt(f.innT);
+    const w = f.innW;
+    const correct = new THREE.Quaternion()
+      .slerpQuaternions(gestureEndHead, idleTwin, Math.min(1, w / Math.max(outWTotal(f), w)));
+    const D = (q) => THREE.MathUtils.radToDeg(f.preQ.angleTo(q)).toFixed(2).padStart(6);
+    console.log(`  f${i} innW ${w.toFixed(3)} innT ${f.innT.toFixed(3)} | vs gestureEnd ${D(gestureEndHead)} | vs idleTwin@t ${D(idleTwin)} | vs bind ${D(bindHeadQ)} | vs 50/50 ${D(new THREE.Quaternion().slerpQuaternions(gestureEndHead, idleTwin, 0.5))} | vs rawNeckEnd ${D(sampleHead(clipRawNeck, clipRawNeck.duration))}`);
+  }
 }
 function outWTotal(f) { return f.outW >= 0 ? f.outW : 1; }
 
@@ -186,7 +194,7 @@ function outWTotal(f) { return f.outW >= 0 ? f.outW : 1; }
 // --- analysis --------------------------------------------------------------------
 const endIdx = frames.map((f) => f.gesture).lastIndexOf(true);
 const settleEndIdx = frames.map((f) => f.settle).lastIndexOf(true);
-console.log(`[cam=${CAM}] gesture ends at frame ${endIdx} (t=${frames[endIdx].t.toFixed(2)}s); settle ends at frame ${settleEndIdx}`);
+console.log(`[cam=${CAM}] gesture ends at frame ${endIdx} (t=${frames[endIdx].t.toFixed(2)}s); settle ends at frame ${settleEndIdx}${additive ? " (additive: none expected)" : ""}`);
 const gestureEnds = [];
 for (let i = 0; i < frames.length; i++) {
   if (frames[i].gesture && !frames[i + 1]?.gesture) gestureEnds.push(i);
@@ -194,6 +202,29 @@ for (let i = 0; i < frames.length; i++) {
 for (let cycle = 0; cycle < gestureEnds.length; cycle++) {
   const end = gestureEnds[cycle];
   const firstSettle = frames[end + 1];
+  if (additive) {
+    // AVA-29 invariants instead of the bridge freeze: the base loop never
+    // stopped under the gesture, and no exitBlend settle was ever built.
+    const start = Math.max(0, end - Math.ceil(animator.gestureClips[0].duration / dt));
+    for (let i = start; i <= end; i++) {
+      const baseLive = frames[i].actions.some((s) =>
+        s.startsWith(CH.idle + "@") || (CH.thinking && s.startsWith(CH.thinking + "@")));
+      if (!baseLive) {
+        throw new Error(`cycle ${cycle + 1}: base loop "${CH.idle}" stopped during the additive gesture (frame ${i})`);
+      }
+      if (frames[i].settle) {
+        throw new Error(`cycle ${cycle + 1}: additive gesture built an exitBlend settle (frame ${i})`);
+      }
+    }
+    const stop = Math.min(frames.length - 1, end + Math.ceil(1.5 / dt));
+    let localMax = 0, worldMax = 0;
+    for (let i = Math.max(0, end - Math.ceil(1 / dt)); i <= stop; i++) {
+      localMax = Math.max(localMax, frames[i].headLocalDeg);
+      worldMax = Math.max(worldMax, frames[i].headWorldDeg);
+    }
+    console.log(`[cycle ${cycle + 1}] (additive) max head local/world around the exit: ${localMax.toFixed(2)}/${worldMax.toFixed(2)}°/frame`);
+    continue;
+  }
   if (!firstSettle?.exitOutPaused
       || firstSettle.exitOutTime >= animator.gestureClips[0].duration - 1e-4) {
     throw new Error(`cycle ${cycle + 1}: natural exit did not freeze before the terminal clip sample`);
@@ -210,8 +241,11 @@ for (let cycle = 0; cycle < gestureEnds.length; cycle++) {
 }
 
 // print the trace around the return's end: last 1.0s of clip + settle + 0.5s
+// (additive: no settle — show the exit fade window instead)
 const from = Math.max(0, endIdx - Math.ceil(1 / dt));
-const to = Math.min(frames.length - 1, settleEndIdx + Math.ceil(0.5 / dt));
+const to = additive
+  ? Math.min(frames.length - 1, endIdx + Math.ceil(1.5 / dt))
+  : Math.min(frames.length - 1, settleEndIdx + Math.ceil(0.5 / dt));
 let maxHead = 0, maxHeadAt = -1;
 let maxHeadWorld = 0, maxHeadWorldAt = -1;
 for (let i = from; i <= to; i++) {
