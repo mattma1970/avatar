@@ -14,6 +14,12 @@ export class UtterancePlayer {
   private utteranceStartCtx = -1;
   private firstPlayFired = false;
   private pending = 0;
+  /** Sentences accepted (synchronously, in enqueue) vs sources finished —
+   *  the honest drain accounting (AVA-31 review: a between-sentences queue
+   *  drain used to read as "audio done" while later sentences were still
+   *  decoding/playing, and the avatar flipped to idle mid-speech). */
+  private enqueued = 0;
+  private ended = 0;
   private cancelled = false;
   /** Bumped on cancel; enqueues/onended from an older generation are ignored. */
   private gen = 0;
@@ -58,6 +64,10 @@ export class UtterancePlayer {
    * sentences start after the previous one ends.
    */
   enqueue(wavBase64: string, _serverDurationMs: number): Promise<void> {
+    // Counted SYNCHRONOUSLY, before the decode chain: a sentence that is
+    // still decoding is pending audio, even though `pending` (live
+    // sources) hasn't been incremented yet. isDrained depends on this.
+    this.enqueued++;
     // Serialize: each sentence must finish claiming its slot before the next
     // one computes its start time, or two concurrent decodes both see an
     // empty timeline and overlap.
@@ -91,7 +101,21 @@ export class UtterancePlayer {
     src.onended = () => {
       if (gen !== this.gen) return; // stale source from a cancelled utterance
       this.pending--;
-      if (this.pending === 0 && !this.cancelled && this.onEnded) this.onEnded();
+      this.ended++;
+      if (this.pending === 0 && this.enqueued === this.ended
+          && !this.cancelled && this.onEnded) {
+        // Defer the drain past the decode chain: a sentence received but
+        // still decoding hasn't hit `pending` yet. If it lands by the time
+        // this runs, enqueued > ended and no drain is reported — that was a
+        // between-sentences GAP, not the utterance's end.
+        const g = gen;
+        const cb = this.onEnded; // narrowed here; a callback can't carry it
+        void this.chain.then(() => {
+          if (g !== this.gen) return;
+          if (this.pending === 0 && this.enqueued === this.ended
+              && !this.cancelled) cb();
+        });
+      }
     };
 
     // Fire onFirstPlay at the moment audio actually starts.
@@ -106,10 +130,19 @@ export class UtterancePlayer {
     src.start(startCtx);
   }
 
-  /** Ms since the utterance became audible; -1 if nothing is playing. */
+  /** Ms since the utterance became audible; -1 if nothing is playing.
+   *  NB: NOT an end-of-speech signal — it stays valid after natural
+   *  completion (only cancel() resets it). Use isDrained for that. */
   getUtteranceTimeMs(): number {
     if (!this.ctx || this.utteranceStartCtx < 0) return -1;
     return (this.ctx.currentTime - this.utteranceStartCtx) * 1000;
+  }
+
+  /** True when every accepted sentence has finished playing AND nothing is
+   *  decoding — the player's half of "speech has completely stopped"
+   *  (the server's onEnd is the other half). */
+  get isDrained(): boolean {
+    return this.pending === 0 && this.enqueued === this.ended;
   }
 
   /** AVA-31: RMS loudness (0..~1) of what is audible RIGHT NOW — the
@@ -133,6 +166,8 @@ export class UtterancePlayer {
     }
     this.sources = [];
     this.pending = 0;
+    this.enqueued = 0;
+    this.ended = 0;
     this.nextSlotMs = 0;
     this.utteranceStartCtx = -1;
     this.firstPlayFired = false;
