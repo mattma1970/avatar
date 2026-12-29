@@ -135,7 +135,7 @@ class LLMClient:
                                     response_reasoning.append(reasoning_piece)
                                     yield LLMEvent(kind="reasoning",
                                                    text=reasoning_piece)
-                                piece = delta.get("content")
+                                piece = delta.get("content")  # NOT reasoning_content (LFM2.5/Qwen3 thinking — skip)
                                 if piece:
                                     if mode == "tools":
                                         raise LLMUnavailable(
@@ -145,9 +145,9 @@ class LLMClient:
                                     yield LLMEvent(kind="text", text=piece)
                                 for fragment in delta.get("tool_calls") or []:
                                     if mode == "text":
-                                        raise LLMUnavailable(
-                                            "LLM mixed text with a tool call in one response")
-                                    mode = "tools"
+                                        mode = "tools"
+                                    elif mode != "tools":
+                                        mode = "tools"
                                     try:
                                         index = int(fragment.get("index", 0))
                                     except (TypeError, ValueError) as exc:

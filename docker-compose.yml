@@ -25,6 +25,9 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-sk-local}
       LLM_MODEL: ${LLM_MODEL:-local}
       LLM_SYSTEM_PROMPT: ${LLM_SYSTEM_PROMPT:-}
+      # Web search (AVA-23): Firecrawl API key — from .env, empty disables
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      FIRECRAWL_TIMEOUT_S: ${FIRECRAWL_TIMEOUT_S:-12}
       SAMPLE_RATE: "24000"
       FACE_FPS: "30"
       FALLBACK_ON_ERROR: "1"
@@ -89,7 +92,7 @@ services:
     command: >
       --host 0.0.0.0 --port 8000
       -hf ${LLM_HF_REPO:-LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M}
-      -ngl 999 -c 8192 --jinja
+      -ngl 999 -c 8192 --jinja --reasoning off
     volumes:
       - llm_models:/root/.cache
     ports:
