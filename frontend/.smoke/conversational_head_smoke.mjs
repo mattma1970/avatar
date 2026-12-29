@@ -13,6 +13,11 @@
  *   U8  listening beats   -> affirmation pulses fire, throttled to >= 2s
  *   U9  beats while speaking -> ignored (affirmations are LISTENING-only)
  *   U10 gain 2            -> nod amplitude ~2x the gain-1 nod, capped <= 8 deg
+ *   U13 eased pulse       -> endpoint steps << peak step (a linear ramp
+ *                            would match the peak)
+ *   U14 nod max           -> the ceiling is the knob (2 vs 5 deg)
+ *   U15 nod gap           -> a 2.5 s minimum gap spaces nods out under
+ *                            constant emphasis; the default chains densely
  *
  * Integration (real Matt rig + BodyAnimator + GazeController, mixer ->
  * layer -> gaze, the avatar's write order): per-frame head motion stays
@@ -348,6 +353,45 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
     chk(p2 <= 2.4 && p5 >= 4.6 && p5 / p2 >= 1.8,
       `U14 Nod max is the ceiling: peak ${p2.toFixed(2)} deg at max 2 vs ${p5.toFixed(2)} at max 5`);
   }
+
+  // U15 — the Nod gap control is the minimum spacing between nods: under
+  // constant emphasis (spikes every 0.3 s), a 2.5 s gap yields few,
+  // well-spaced nods where the default chains densely (bounded by the cap).
+  {
+    const drive = (gap) => {
+      const rig = mkRig();
+      const layer = new ConversationalHead(rig.root);
+      layer.setConfig(gap === undefined
+        ? { enabled: true, gain: 1 }
+        : { enabled: true, gain: 1, nodGap: gap });
+      const samples = [];
+      for (let t = 0; t < 12; t += DT) {
+        // 0.6 s spacing: dense enough to chain at the default gap (0.3 s
+        // would adapt the baseline — sustained loudness rightly stops
+        // nodding), sparse enough that the envelope releases between spikes.
+        const loud = t >= 2 && (t - 2) % 0.6 < 0.05 ? 0.5 : 0.2;
+        layer.update(DT, loud, "speaking");
+        samples.push({ t, pitch: layer.lastOutput.pitch });
+      }
+      const starts = [];
+      for (let i = 1; i < samples.length; i++) {
+        if (samples[i].t >= 2 && samples[i].pitch < -1.5 && samples[i - 1].pitch >= -1.5) {
+          starts.push(samples[i].t);
+        }
+      }
+      let minSpacing = 1e9;
+      for (let i = 1; i < starts.length; i++) {
+        minSpacing = Math.min(minSpacing, starts[i] - starts[i - 1]);
+      }
+      return { count: starts.length, minSpacing };
+    };
+    const dense = drive(undefined); // default 0.4 s
+    const sparse = drive(3.0);
+    chk(sparse.count <= 4 && sparse.minSpacing >= 2.9,
+      `U15 a 3.0 s gap spaces nods out (${sparse.count} nods, min spacing ${sparse.minSpacing === 1e9 ? "-" : sparse.minSpacing.toFixed(2)} s)`);
+    chk(dense.count >= 5,
+      `U15 the default gap nods noticeably more (${dense.count} nods)`);
+  }
 }
 
 // ======================== integration: real Matt rig =======================
@@ -406,7 +450,7 @@ console.log("== integration: mixer -> layer -> gaze on the real Matt rig ==");
 
   const runPass = (gain) => {
     const layer = new ConversationalHead(root);
-    layer.setConfig(true, gain);
+    layer.setConfig({ enabled: true, gain });
     let T = 0;
     let prevQ = head.quaternion.clone();
     let maxFrame = 0, maxFrameAt = -1;

@@ -107,6 +107,14 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechNodRecover.toFixed(2)}s</span>
       </label>
+      <label className="gaze-row" title="Minimum seconds between emphasis nods — raise to nod less often. Under constant emphasis nods still space themselves out further on their own.">
+        <span>Nod gap</span>
+        <input
+          type="range" min={0.2} max={6} step={0.1} value={cfg.speechNodGap}
+          onChange={(e) => set({ speechNodGap: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodGap.toFixed(1)}s</span>
+      </label>
       <div className="gaze-note">
         {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}
       </div>

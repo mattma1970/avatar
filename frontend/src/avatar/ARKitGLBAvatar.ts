@@ -181,6 +181,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       nodDip: this.gazeCfg.speechNodDip,
       nodRecover: this.gazeCfg.speechNodRecover,
       nodMax: this.gazeCfg.speechNodMax,
+      nodGap: this.gazeCfg.speechNodGap,
     });
   }
 
@@ -200,6 +201,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       nodDip: this.gazeCfg.speechNodDip,
       nodRecover: this.gazeCfg.speechNodRecover,
       nodMax: this.gazeCfg.speechNodMax,
+      nodGap: this.gazeCfg.speechNodGap,
     });
   }
 

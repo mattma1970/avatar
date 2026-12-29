@@ -12,9 +12,10 @@ import type { AvatarState } from "./types";
  *        can never stack onto a nod;
  *      · a small emphasis nod on loudness jumps — an RMS z-score against a
  *        rolling ~1.6 s baseline — whose amplitude maps proportionally onto
- *        a user-tunable ceiling (Nod max, degrees), with a minimum gap
- *        (~0.4 s) that GROWS with recent nod density plus a hard rate cap
- *        (6 per 12 s), so the head never bobs even under constant emphasis;
+ *        a user-tunable ceiling (Nod max, degrees), with a user-tunable
+ *        minimum gap (~0.4 s default) that GROWS with recent nod density
+ *        plus a hard rate cap (6 per 12 s), so the head never bobs even
+ *        under constant emphasis;
  *        the pulse is EASED (smoothstep — zero slope at the endpoints; a
  *        linear ramp reads mechanical), its dip/recovery times are
  *        user-tunable, and each nod dips with a small random left/right
@@ -52,10 +53,16 @@ const BASELINE_N = 96;        // envelope samples in the rolling baseline (~1.6 
 const BASELINE_SKIP = 10;     // newest samples excluded — a spike must not raise its own bar
 const EMPH_Z = 2.2;           // z-score over the baseline that counts as emphasis
 const EMPH_ABS = 0.06;        // …and the absolute jump (degenerate-silence guard)
-const NOD_GAP = 0.4;          // min s between emphasis nods…
+const NOD_WINDOW = 12, NOD_CAP = 6; // hard rate cap: nods per window
+// Minimum seconds between emphasis nods — the user-facing anti-bob
+// threshold (AVA-31 judgment: exposed as a Gaze-panel knob, persisted with
+// GazeConfig). The adaptive growth (GAP_STEP) and the hard rate cap above
+// stay internal: they keep even a very low gap from ever chaining into a
+// bob under constant emphasis.
+const DEF_NOD_GAP = 0.4;
+const NOD_GAP_RANGE = [0.2, 6] as const;
 const GAP_STEP = 0.25;        // …growing by this per recent nod — constant
                               // emphasis degrades to organic spacing, never a bob
-const NOD_WINDOW = 12, NOD_CAP = 6; // hard rate cap: nods per window
 // The nod's tunables (AVA-31 judgment feedback): the rotation CEILING in
 // degrees (a loudness jump maps proportionally onto it — a barely-emphasized
 // syllable nods a quarter of it, a strong one the full amount), and the
@@ -77,6 +84,10 @@ const DRIFT_RATE = 1.2;       // slow approach (per s): drift reads as life, not
 const BEAT_GAP = 2;           // min s between listening affirmations
 const BEAT_MIN = 2, BEAT_MAX = 4;
 const NECK_FRACTION = 0.3;    // a little in the neck, most in the head
+const COMPOSE_CAP = 5;        // per-axis composition bound at gain 1 (the
+                              // spec's <=5 deg/axis — drift and a nod's side
+                              // rotation SHARE the yaw axis; their sum must
+                              // stay inside it at every gain)
 const AXIS_CAP = 8;           // ABSOLUTE per-axis cap — no setting can exceed it
 
 const rad = (deg: number) => deg * Math.PI / 180;
@@ -96,6 +107,8 @@ export interface SpeechHeadConfig {
   nodRecover: number;
   /** Ceiling for the nod rotation, degrees. */
   nodMax: number;
+  /** Minimum seconds between emphasis nods (the anti-bob threshold). */
+  nodGap: number;
 }
 
 export class ConversationalHead {
@@ -120,6 +133,7 @@ export class ConversationalHead {
   private nodRise = DEF_NOD_RISE; // dip time (s, user-tunable)
   private nodFall = DEF_NOD_FALL; // recovery time (s, user-tunable)
   private nodMax = DEF_NOD_MAX;   // rotation ceiling (deg, user-tunable)
+  private nodGap = DEF_NOD_GAP;   // min s between nods (user-tunable)
   private nodTimes: number[] = [];
 
   // drift (current / target, degrees — yaw and tilt only; pitch is the
@@ -171,6 +185,7 @@ export class ConversationalHead {
     if (cfg.nodDip !== undefined) this.nodRise = clamp(cfg.nodDip, ...NOD_DIP_RANGE);
     if (cfg.nodRecover !== undefined) this.nodFall = clamp(cfg.nodRecover, ...NOD_RECOVER_RANGE);
     if (cfg.nodMax !== undefined) this.nodMax = clamp(cfg.nodMax, ...NOD_MAX_RANGE);
+    if (cfg.nodGap !== undefined) this.nodGap = clamp(cfg.nodGap, ...NOD_GAP_RANGE);
   }
 
   /** The user produced speech (an interim recognizer result arrived).
@@ -215,8 +230,9 @@ export class ConversationalHead {
       const z = (this.env - mean) / Math.max(std, 0.01);
       const recent = this.nodTimes.filter((tt) => this.t - tt < NOD_WINDOW).length;
       // The gap GROWS with recent nod density: sustained loudness decays
-      // into sparse, organic nods instead of chaining into a bob.
-      const gap = NOD_GAP + GAP_STEP * recent;
+      // into sparse, organic nods instead of chaining into a bob. The
+      // base gap is the user's knob (Nod gap, Gaze panel).
+      const gap = this.nodGap + GAP_STEP * recent;
       if (z > EMPH_Z && this.env - mean > EMPH_ABS
           && this.t - this.lastNod >= gap && recent < NOD_CAP) {
         this.lastNod = this.t;
@@ -300,9 +316,14 @@ export class ConversationalHead {
       this.outYaw = 0; this.outPitch = 0; this.outRoll = 0;
       return; // nothing is written; the next mixer write resets the bone
     }
-    this.outYaw = clamp((this.dYaw + nodYaw + beatYaw) * this.gain, -AXIS_CAP, AXIS_CAP);
-    this.outPitch = clamp((nodPitch + beatPitch) * this.gain, -AXIS_CAP, AXIS_CAP);
-    this.outRoll = clamp((this.dTilt + beatRoll) * this.gain, -AXIS_CAP, AXIS_CAP);
+    // Compose, clamp, write. The per-axis bound is gain-proportional (the
+    // spec's <=5 deg/axis at gain 1, so drift + a nod's side rotation can
+    // never exceed the composition bound) with AXIS_CAP as the absolute
+    // ceiling no setting can pass.
+    const axisCap = Math.min(AXIS_CAP, COMPOSE_CAP * this.gain);
+    this.outYaw = clamp((this.dYaw + nodYaw + beatYaw) * this.gain, -axisCap, axisCap);
+    this.outPitch = clamp((nodPitch + beatPitch) * this.gain, -axisCap, axisCap);
+    this.outRoll = clamp((this.dTilt + beatRoll) * this.gain, -axisCap, axisCap);
     this.applyWorldAdditive(this.head, this.outYaw, this.outPitch, this.outRoll);
     if (this.neck) {
       this.applyWorldAdditive(
