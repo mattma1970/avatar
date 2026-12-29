@@ -1,10 +1,13 @@
 /**
- * GazePanel — compact calibration panel for the gaze layer (topbar "Gaze").
- *
- * Auto eye contact makes the character look at the camera (the user), with
- * the eyes leading and the head trailing; manual sliders art-direct the
- * resting pose on top (or alone, with auto off). Per-character persisted
- * via the parent (App): characters/rigs differ, so should their calibration.
+ * GazePanel — the "Head Control" panel (topbar toggle): gaze calibration
+ * (auto eye contact, manual resting head/eye offsets) plus the
+ * conversational head motion section (AVA-31: on/off, magnitude, nod
+ * shape knobs). The name is "Head Control" because the panel owns the
+ * character's head presence, not just the gaze; the code keeps the
+ * Gaze* identifiers (the config type predates the role, and the
+ * localStorage keys must stay stable so saved settings survive).
+ * Per-character persisted via the parent (App): rigs differ, so should
+ * their calibration.
  */
 
 import type { GazeConfig, GazeMode } from "../avatar/gaze";
@@ -44,7 +47,7 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
   return (
     <div className="gaze-panel">
       <div className="gaze-head">
-        <span>Gaze</span>
+        <span>Head Control</span>
         <button className="gaze-reset" title="Reset to defaults" onClick={onReset}>Reset</button>
       </div>
       <label className="gaze-row" title="Eyes find the camera wherever you drag/zoom the view; head follows a little. Micro-motion keeps it alive.">

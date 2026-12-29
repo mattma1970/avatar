@@ -694,13 +694,13 @@ export default function App() {
         >
           ⌖ Recenter
         </button>
-        <label className="hud-toggle" title="Gaze calibration: eye contact with the camera + resting head/eye offsets">
+        <label className="hud-toggle" title="Head control: eye contact + resting head/eye offsets + conversational head motion (speech-driven nods/drift)">
           <input
             type="checkbox"
             checked={showGaze}
             onChange={(e) => setShowGaze(e.target.checked)}
           />
-          Gaze
+          Head Control
         </label>
       </div>
 
