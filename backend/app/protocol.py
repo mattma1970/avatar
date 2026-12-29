@@ -22,11 +22,15 @@ Client -> Server:
 
 Server -> Client:
   {"type": "begin",    "utt_id": "...", "sample_rate": 24000, "shapes": [52 names]}
-  {"type": "sentence", "utt_id": "...", "index": 0, "duration_ms": 1234.5, "audio_b64": "..."}
+  {"type": "sentence", "utt_id": "...", "index": 0, "segment": "answer", "duration_ms": 1234.5, "audio_b64": "..."}
   {"type": "face",     "utt_id": "...", "frames": [[t_ms, w0..w51], ...]}   (batched)
   {"type": "state",    "state": "thinking"|"speaking"|"idle"}
   {"type": "agent_text", "utt_id": "...", "text": "..."}  one completed LLM
-                                                       sentence (transcript UI)
+                                                        sentence (transcript UI)
+  {"type": "agent_timing", "utt_id": "...", "tool": "web_search", "duration_ms": 123}
+  {"type": "agent_search", "utt_id": "...", "call_id": "...",
+   "status": "searching"|"complete"|"error", "query": "...",
+   "results": [{"title": "...", "url": "...", "snippet": "..."}]}
   {"type": "end",      "utt_id": "..."}
   {"type": "error",    "message": "..."}
 """
@@ -68,11 +72,13 @@ def begin_msg(utt_id: str, sample_rate: int) -> dict[str, Any]:
     }
 
 
-def sentence_msg(utt_id: str, index: int, duration_ms: float, wav_bytes: bytes) -> dict[str, Any]:
+def sentence_msg(utt_id: str, index: int, duration_ms: float, wav_bytes: bytes,
+                 segment: str = "answer") -> dict[str, Any]:
     return {
         "type": "sentence",
         "utt_id": utt_id,
         "index": index,
+        "segment": segment,
         "duration_ms": round(duration_ms, 1),
         "audio_b64": base64.b64encode(wav_bytes).decode("ascii"),
     }
@@ -94,6 +100,27 @@ def state_msg(state: str) -> dict[str, Any]:
 def agent_text_msg(utt_id: str, text: str) -> dict[str, Any]:
     """One completed LLM sentence (chat mode) — for the transcript UI."""
     return {"type": "agent_text", "utt_id": utt_id, "text": text}
+
+
+def agent_timing_msg(utt_id: str, tool: str, duration_ms: float) -> dict[str, Any]:
+    return {
+        "type": "agent_timing",
+        "utt_id": utt_id,
+        "tool": tool,
+        "duration_ms": round(duration_ms, 1),
+    }
+
+
+def agent_search_msg(utt_id: str, call_id: str, status: str, query: str,
+                     results: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    return {
+        "type": "agent_search",
+        "utt_id": utt_id,
+        "call_id": call_id,
+        "status": status,
+        "query": query,
+        "results": results or [],
+    }
 
 
 def end_msg(utt_id: str) -> dict[str, Any]:

@@ -26,7 +26,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from . import protocol as P
-from .agent import LLMClient, LLMUnavailable, sentences_from_deltas
+from .agent import AgentLoop, LLMClient, LLMUnavailable
+from .agent.prompts import build_system_messages
+from .agent.tools import FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
 from .config import settings
 from .facedump import UtteranceDump
@@ -46,6 +48,13 @@ class WsSession:
         self._cancel = asyncio.Event()
         self.llm = LLMClient(settings.llm_base_url, settings.llm_api_key,
                              settings.llm_model) if settings.llm_base_url else None
+        self.agent = AgentLoop(
+            self.llm,
+            ToolRegistry([FirecrawlSearch(
+                api_key=settings.firecrawl_api_key,
+                timeout_s=settings.firecrawl_timeout_s,
+            )]),
+        ) if self.llm else None
         self._history: list[dict] = []  # chat turns: {"role", "content"}
 
     async def run(self) -> None:
@@ -167,18 +176,35 @@ class WsSession:
             return
 
         self._history.append({"role": "user", "content": user_text})
-        messages = ([{"role": "system", "content": settings.llm_system_prompt}]
-                    + self._history[-settings.llm_history_messages:])
+        persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
+        messages = build_system_messages(
+            persona, search_available=bool(settings.firecrawl_api_key)) + \
+            self._history[-settings.llm_history_messages:]
 
         spoken: list[str] = []
 
         async def source():
             try:
-                async for sent in sentences_from_deltas(
-                        self.llm.stream_deltas(messages)):
-                    spoken.append(sent)
-                    await self.ws.send_json(P.agent_text_msg(utt_id, sent))
-                    yield sent
+                assert self.agent is not None
+                async for output in self.agent.stream(messages):
+                    if output.kind == "tool_activity":
+                        await self.ws.send_json(P.agent_search_msg(
+                            utt_id,
+                            output.call_id,
+                            output.activity_status,
+                            output.query,
+                            output.results,
+                        ))
+                        continue
+                    if output.kind == "tool_timing":
+                        await self.ws.send_json(P.agent_timing_msg(
+                            utt_id, output.tool_name, output.duration_ms))
+                        continue
+                    if output.segment == "answer":
+                        spoken.append(output.text)
+                    await self.ws.send_json(P.agent_text_msg(
+                        utt_id, output.text))
+                    yield (output.text, output.segment)
             except LLMUnavailable as exc:
                 # Raised where it is consumed (the utterance loop) — turn it
                 # into the standard utterance failure so partial sentences
@@ -201,7 +227,8 @@ class WsSession:
             # Keep the prompt bounded even on very long sessions.
             self._history = self._history[-settings.llm_history_messages * 2:]
 
-    async def _run_utterance(self, utt_id: str, sentences: AsyncIterator[str],
+    async def _run_utterance(self, utt_id: str,
+                             sentences: AsyncIterator[str | tuple[str, str]],
                              dump_text: str, voice: str | None) -> None:
         """Core utterance loop: pull sentences from an async source (a fixed
         list for `speak`, the LLM stream for `chat`) and run each through
@@ -217,13 +244,18 @@ class WsSession:
         try:
             offset_ms = 0.0
             i = 0
-            async for sentence in sentences:
+            async for item in sentences:
                 if self._cancel.is_set():
                     log.info("utterance %s cancelled after %d sentence(s)", utt_id, i)
                     return
 
+                if isinstance(item, tuple):
+                    sentence, segment = item
+                else:
+                    sentence, segment = item, "answer"
                 audio = await run_in_threadpool(self.tts.synthesize, sentence, voice)
-                await self.ws.send_json(P.sentence_msg(utt_id, i, audio.duration_ms, audio.wav_bytes))
+                await self.ws.send_json(P.sentence_msg(
+                    utt_id, i, audio.duration_ms, audio.wav_bytes, segment))
 
                 frames = await self._face_frames(utt_id, sentence, audio, offset_ms)
 
