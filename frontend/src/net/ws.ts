@@ -24,7 +24,8 @@ export interface ServerEvents {
   onFace?: (uttId: string, tMs: number, weights: number[]) => void;
   onState?: (state: string) => void;
   onAgentText?: (uttId: string, text: string) => void;
-  onSearch?: (status: "searching" | "complete" | "error", query: string,
+  onSearch?: (uttId: string, callId: string,
+              status: "searching" | "complete" | "error", query: string,
               results: Array<{ title: string; url: string; snippet: string }>) => void;
   onEnd?: (uttId: string) => void;
   onError?: (message: string) => void;
@@ -73,6 +74,8 @@ export class AvatarSocket {
         case "agent_text": this.handlers.onAgentText?.(msg.utt_id, msg.text); break;
         case "agent_search":
           this.handlers.onSearch?.(
+            msg.utt_id ?? "",
+            msg.call_id ?? "",
             msg.status ?? "searching",
             msg.query ?? "",
             Array.isArray(msg.results) ? msg.results : [],
