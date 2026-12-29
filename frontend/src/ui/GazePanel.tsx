@@ -44,6 +44,8 @@ function Row({ label, value, min, max, onChange, title }: {
 
 export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
   const set = (patch: Partial<GazeConfig>) => onChange({ ...cfg, ...patch });
+  const mixTotal = Math.max(1, cfg.speechMixNod + cfg.speechMixRotate + cfg.speechMixLean);
+  const mixPct = (v: number) => Math.round((100 * v) / mixTotal);
   return (
     <div className="gaze-panel">
       <div className="gaze-head">
@@ -86,8 +88,8 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechGain.toFixed(1)}×</span>
       </label>
-      <label className="gaze-row" title="Ceiling for the nod rotation, in degrees — a barely-emphasized syllable nods a quarter of this, a strong one the full amount.">
-        <span>Nod max</span>
+      <label className="gaze-row" title="Ceiling for every head action — nods, rotates and leans. A barely-emphasized syllable uses a quarter of this, a strong one the full amount.">
+        <span>Action max</span>
         <input
           type="range" min={1} max={8} step={0.5} value={cfg.speechNodMax}
           onChange={(e) => set({ speechNodMax: Number(e.target.value) })}
@@ -118,13 +120,41 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechNodGap.toFixed(1)}s</span>
       </label>
-      <label className="gaze-row" title="How much louder than the recent average a moment must be to nod, in standard deviations — lower = more sensitive (more nods), higher = fewer.">
-        <span>Nod trigger</span>
+      <label className="gaze-row" title="How much louder than the recent average a moment must be to act, in standard deviations — lower = more sensitive (more actions), higher = fewer.">
+        <span>Action trigger</span>
         <input
           type="range" min={1.2} max={5} step={0.1} value={cfg.speechNodTrigger}
           onChange={(e) => set({ speechNodTrigger: Number(e.target.value) })}
         />
         <span className="gaze-val">{cfg.speechNodTrigger.toFixed(1)}σ</span>
+      </label>
+      <div className="gaze-sep" />
+      <div className="gaze-note" style={{ marginBottom: 4 }}>
+        Action mix ({mixPct(cfg.speechMixNod)}% nod · {mixPct(cfg.speechMixRotate)}% rotate · {mixPct(cfg.speechMixLean)}% lean — shares auto-balance)
+      </div>
+      <label className="gaze-row" title="How often emphasis and affirmations produce a NOD (a pitch dip with a small random side turn).">
+        <span>Nod share</span>
+        <input
+          type="range" min={0} max={100} step={5} value={cfg.speechMixNod}
+          onChange={(e) => set({ speechMixNod: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{mixPct(cfg.speechMixNod)}%</span>
+      </label>
+      <label className="gaze-row" title="How often emphasis and affirmations produce a ROTATE (a small head turn, randomly left or right).">
+        <span>Rotate share</span>
+        <input
+          type="range" min={0} max={100} step={5} value={cfg.speechMixRotate}
+          onChange={(e) => set({ speechMixRotate: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{mixPct(cfg.speechMixRotate)}%</span>
+      </label>
+      <label className="gaze-row" title="How often emphasis and affirmations produce a LEAN (a small head tilt, randomly left or right).">
+        <span>Lean share</span>
+        <input
+          type="range" min={0} max={100} step={5} value={cfg.speechMixLean}
+          onChange={(e) => set({ speechMixLean: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{mixPct(cfg.speechMixLean)}%</span>
       </label>
       <div className="gaze-note">
         {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}

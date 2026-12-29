@@ -183,6 +183,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       nodMax: this.gazeCfg.speechNodMax,
       nodGap: this.gazeCfg.speechNodGap,
       nodTrigger: this.gazeCfg.speechNodTrigger,
+      mixNod: this.gazeCfg.speechMixNod,
+      mixRotate: this.gazeCfg.speechMixRotate,
+      mixLean: this.gazeCfg.speechMixLean,
     });
   }
 
@@ -204,6 +207,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       nodMax: this.gazeCfg.speechNodMax,
       nodGap: this.gazeCfg.speechNodGap,
       nodTrigger: this.gazeCfg.speechNodTrigger,
+      mixNod: this.gazeCfg.speechMixNod,
+      mixRotate: this.gazeCfg.speechMixRotate,
+      mixLean: this.gazeCfg.speechMixLean,
     });
   }
 

@@ -8,19 +8,19 @@ import type { AvatarState } from "./types";
  *  - SPEAKING (driven by the player's live audio graph — RMS of what is
  *    audible, per frame):
  *      · slow irregular yaw/tilt drift (turns and tilts, ~2–4°) while the
- *        voice is audible — the pitch axis belongs to the nods, so drift
- *        can never stack onto a nod;
- *      · a small emphasis nod on loudness jumps — an RMS z-score against a
+ *        voice is audible — the pitch axis belongs to the actions, so drift
+ *        can never stack onto one;
+ *      · small ACTION pulses on loudness jumps — an RMS z-score against a
  *        rolling ~1.6 s baseline (the sensitivity is user-tunable: Nod
- *        trigger, standard deviations above average) — whose amplitude maps
- *        proportionally onto a
- *        user-tunable ceiling (Nod max, degrees), with a user-tunable
- *        minimum gap (~0.4 s default) that GROWS with recent nod density
- *        plus a hard rate cap (6 per 12 s), so the head never bobs even
- *        under constant emphasis;
+ *        trigger) — whose axis is drawn from the user's MIX weights: NOD
+ *        (pitch dip), ROTATE (yaw turn) or LEAN (roll tilt), randomly
+ *        left/right, amplitude proportional to a user-tunable ceiling
+ *        (Action max) — with a user-tunable minimum gap (~0.4 s default)
+ *        that GROWS with recent action density plus a hard rate cap
+ *        (6 per 12 s), so the head never bobs even under constant emphasis;
  *        the pulse is EASED (smoothstep — zero slope at the endpoints; a
  *        linear ramp reads mechanical), its dip/recovery times are
- *        user-tunable, and each nod dips with a small random left/right
+ *        user-tunable, and a NOD dips with a small random left/right
  *        rotation (a fraction of its amplitude, ≤ 3°) so no two nods
  *        repeat in a single plane;
  *      · smooth settle back to the idle baseline during pauses ≥ ~0.3 s
@@ -119,6 +119,12 @@ export interface SpeechHeadConfig {
   /** Emphasis sensitivity: how many standard deviations above the rolling
    *  average a loudness moment must be to nod (lower = more nods). */
   nodTrigger: number;
+  /** The action mix — raw shares (any non-negative numbers; normalized to
+   *  sum 1 at use) of NOD / ROTATE / LEAN for emphasis and affirmation
+   *  actions alike. */
+  mixNod: number;
+  mixRotate: number;
+  mixLean: number;
 }
 
 export class ConversationalHead {
@@ -135,15 +141,30 @@ export class ConversationalHead {
   private bufI = 0;
   private silenceFor = 1e9;
 
-  // emphasis nods
-  private lastNod = -1e9;
-  private nodT = -1;   // -1 = no pulse live
-  private nodAmp = 0;
-  private nodYawAmp = 0; // the nod's random left/right companion rotation
+  // ---- one action pulse (emphasis + affirmations share it) -----------------
+  // The axis is drawn from the user's mix weights; the amplitudes were
+  // fixed at fire time (fireAction). One shape for everything.
+  private pulseT = -1;     // -1 = no pulse live
+  private pulsePitch = 0;  // amplitudes (deg, pre-gain): nod carries pitch
+  private pulseYaw = 0;    // + its garnish; rotate is yaw; lean is roll
+  private pulseRoll = 0;
+  private lastAction = -1e9;
+
+  // the action mix (weights, normalized; nod-only until configured —
+  // the app always passes the full GazeConfig triple)
+  private mixNod = 1;
+  private mixRot = 0;
+  private mixLean = 0;
+  // the raw shares as configured (for partial config updates)
+  private mixRawNod = 100;
+  private mixRawRot = 0;
+  private mixRawLean = 0;
+
+  // action tunables (AVA-31 judgment feedback)
   private nodRise = DEF_NOD_RISE; // dip time (s, user-tunable)
   private nodFall = DEF_NOD_FALL; // recovery time (s, user-tunable)
   private nodMax = DEF_NOD_MAX;   // rotation ceiling (deg, user-tunable)
-  private nodGap = DEF_NOD_GAP;   // min s between nods (user-tunable)
+  private nodGap = DEF_NOD_GAP;   // min s between actions (user-tunable)
   private emphZ = DEF_EMPH_Z;     // z-threshold: sensitivity (user-tunable)
   private nodTimes: number[] = [];
 
@@ -156,10 +177,6 @@ export class ConversationalHead {
   // listening affirmations (queued by onSpeechBeat, consumed in update)
   private beatQueued = false;
   private lastBeat = -1e9;
-  private beatT = -1;
-  private beatAmp = 0;
-  private beatOnTilt = false;
-  private beatYawAmp = 0; // affirmation nods get the same side variety
 
   // last applied output (deg, post-gain, post-clamp) — diagnostics + smokes
   private outYaw = 0; private outPitch = 0; private outRoll = 0;
@@ -198,6 +215,18 @@ export class ConversationalHead {
     if (cfg.nodMax !== undefined) this.nodMax = clamp(cfg.nodMax, ...NOD_MAX_RANGE);
     if (cfg.nodGap !== undefined) this.nodGap = clamp(cfg.nodGap, ...NOD_GAP_RANGE);
     if (cfg.nodTrigger !== undefined) this.emphZ = clamp(cfg.nodTrigger, ...EMPH_Z_RANGE);
+    if (cfg.mixNod !== undefined || cfg.mixRotate !== undefined || cfg.mixLean !== undefined) {
+      // Any non-negative shares; normalized to weights that sum to 1 (the
+      // user thinks in percentages — 70/15/15 or 1/1/2, same thing).
+      const n = Math.max(0, cfg.mixNod ?? this.mixRawNod);
+      const r = Math.max(0, cfg.mixRotate ?? this.mixRawRot);
+      const l = Math.max(0, cfg.mixLean ?? this.mixRawLean);
+      const sum = n + r + l;
+      if (sum > 0) {
+        this.mixNod = n / sum; this.mixRot = r / sum; this.mixLean = l / sum;
+        this.mixRawNod = n; this.mixRawRot = r; this.mixRawLean = l;
+      }
+    }
   }
 
   /** The user produced speech (an interim recognizer result arrived).
@@ -237,28 +266,24 @@ export class ConversationalHead {
     }
     const std = Math.sqrt(varSum / Math.max(n, 1));
 
-    // ---- emphasis nod: a loudness jump over the baseline -------------------
+    // ---- emphasis action: a loudness jump over the baseline ------------------
     if (this.enabled && this.gain > 0 && live) {
       const z = (this.env - mean) / Math.max(std, 0.01);
       const recent = this.nodTimes.filter((tt) => this.t - tt < NOD_WINDOW).length;
-      // The gap GROWS with recent nod density: sustained loudness decays
-      // into sparse, organic nods instead of chaining into a bob. The
+      // The gap GROWS with recent action density: sustained loudness decays
+      // into sparse, organic actions instead of chaining into a bob. The
       // base gap is the user's knob (Nod gap, Gaze panel).
       const gap = this.nodGap + GAP_STEP * recent;
       if (z > this.emphZ && this.env - mean > EMPH_ABS
-          && this.t - this.lastNod >= gap && recent < NOD_CAP) {
-        this.lastNod = this.t;
+          && this.t - this.lastAction >= gap && recent < NOD_CAP) {
+        this.lastAction = this.t;
         this.nodTimes.push(this.t);
         if (this.nodTimes.length > 32) this.nodTimes.shift();
-        this.nodT = 0;
         // The loudness jump maps proportionally onto the user-tunable
-        // ceiling: a barely-emphasized syllable nods a quarter of it, a
-        // strong one the full amount (measured past the trigger).
+        // ceiling: a barely-emphasized syllable acts at a quarter of it, a
+        // strong one the full amount.
         const zf = clamp((z - this.emphZ) / 3.5, 0, 1);
-        this.nodAmp = this.nodMax * (0.25 + 0.75 * zf);
-        // …plus a small random left/right rotation, a fraction of the nod:
-        this.nodYawAmp = (Math.random() < 0.5 ? -1 : 1)
-          * Math.min(this.nodAmp * (0.4 + Math.random() * 0.35), NOD_SIDE_MAX);
+        this.fireAction(this.nodMax * (0.25 + 0.75 * zf));
       }
     }
 
@@ -285,41 +310,26 @@ export class ConversationalHead {
       if (this.enabled && this.gain > 0 && state === "listening"
           && this.t - this.lastBeat >= BEAT_GAP) {
         this.lastBeat = this.t;
-        this.beatT = 0;
-        this.beatAmp = (BEAT_MIN + Math.random() * (BEAT_MAX - BEAT_MIN))
-          * (this.nodMax / DEF_NOD_MAX);
-        this.beatOnTilt = Math.random() < 0.3; // mostly nods, occasional tilts
-        this.beatYawAmp = (Math.random() < 0.5 ? -1 : 1)
-          * Math.min(this.beatAmp * (0.4 + Math.random() * 0.35), NOD_SIDE_MAX);
+        this.fireAction((BEAT_MIN + Math.random() * (BEAT_MAX - BEAT_MIN))
+          * (this.nodMax / DEF_NOD_MAX));
       }
     }
 
-    // ---- pulses -------------------------------------------------------------
-    // One EASED shape for every pulse (smoothstep — zero slope at each
-    // phase's endpoints): the nod accelerates in, eases to its peak and
-    // eases back out. A linear ramp reads mechanical.
-    let nodPitch = 0, nodYaw = 0;
-    if (this.nodT >= 0) {
-      this.nodT += dt;
-      if (this.nodT >= this.nodRise + this.nodFall) this.nodT = -1;
+    // ---- one action pulse, EASED (smoothstep — zero slope at each
+    // phase's endpoints): the action accelerates in, eases to its peak and
+    // eases back out. A linear ramp reads mechanical. The axis was chosen
+    // at fire time (fireAction); emphasis and affirmations share this.
+    let pulsePitch = 0, pulseYaw = 0, pulseRoll = 0;
+    if (this.pulseT >= 0) {
+      this.pulseT += dt;
+      if (this.pulseT >= this.nodRise + this.nodFall) this.pulseT = -1;
       else {
-        const s = this.nodT < this.nodRise
-          ? smooth(this.nodT / this.nodRise)
-          : 1 - smooth((this.nodT - this.nodRise) / this.nodFall);
-        nodPitch = -this.nodAmp * s;
-        nodYaw = this.nodYawAmp * s;
-      }
-    }
-    let beatPitch = 0, beatRoll = 0, beatYaw = 0;
-    if (this.beatT >= 0) {
-      this.beatT += dt;
-      if (this.beatT >= this.nodRise + this.nodFall) this.beatT = -1;
-      else {
-        const s = this.beatT < this.nodRise
-          ? smooth(this.beatT / this.nodRise)
-          : 1 - smooth((this.beatT - this.nodRise) / this.nodFall);
-        if (this.beatOnTilt) beatRoll = this.beatAmp * s;
-        else { beatPitch = -this.beatAmp * s; beatYaw = this.beatYawAmp * s; }
+        const s = this.pulseT < this.nodRise
+          ? smooth(this.pulseT / this.nodRise)
+          : 1 - smooth((this.pulseT - this.nodRise) / this.nodFall);
+        pulsePitch = this.pulsePitch * s;
+        pulseYaw = this.pulseYaw * s;
+        pulseRoll = this.pulseRoll * s;
       }
     }
 
@@ -333,14 +343,34 @@ export class ConversationalHead {
     // never exceed the composition bound) with AXIS_CAP as the absolute
     // ceiling no setting can pass.
     const axisCap = Math.min(AXIS_CAP, COMPOSE_CAP * this.gain);
-    this.outYaw = clamp((this.dYaw + nodYaw + beatYaw) * this.gain, -axisCap, axisCap);
-    this.outPitch = clamp((nodPitch + beatPitch) * this.gain, -axisCap, axisCap);
-    this.outRoll = clamp((this.dTilt + beatRoll) * this.gain, -axisCap, axisCap);
+    this.outYaw = clamp((this.dYaw + pulseYaw) * this.gain, -axisCap, axisCap);
+    this.outPitch = clamp(pulsePitch * this.gain, -axisCap, axisCap);
+    this.outRoll = clamp((this.dTilt + pulseRoll) * this.gain, -axisCap, axisCap);
     this.applyWorldAdditive(this.head, this.outYaw, this.outPitch, this.outRoll);
     if (this.neck) {
       this.applyWorldAdditive(
         this.neck, this.outYaw * NECK_FRACTION,
         this.outPitch * NECK_FRACTION, this.outRoll * NECK_FRACTION);
+    }
+  }
+
+  /** Fire ONE head action: the axis is drawn from the user's mix weights
+   *  (nod = pitch, rotate = yaw turn, lean = roll tilt), the amplitude was
+   *  computed by the caller from the loudness jump, the left/right sign is
+   *  random, and a NOD keeps its small random side garnish — the
+   *  anti-single-plane touch. Emphasis and affirmations share this. */
+  private fireAction(amp: number): void {
+    const r = Math.random() * (this.mixNod + this.mixRot + this.mixLean);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    this.pulseT = 0;
+    this.pulsePitch = 0; this.pulseYaw = 0; this.pulseRoll = 0;
+    if (r < this.mixNod) {
+      this.pulsePitch = -amp;
+      this.pulseYaw = side * Math.min(amp * (0.4 + Math.random() * 0.35), NOD_SIDE_MAX);
+    } else if (r < this.mixNod + this.mixRot) {
+      this.pulseYaw = side * amp;
+    } else {
+      this.pulseRoll = side * amp;
     }
   }
 

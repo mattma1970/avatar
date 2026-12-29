@@ -426,6 +426,51 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
     chk(moderateDefault <= 1, `U16 a moderate jump stays silent at 2.2σ (${moderateDefault})`);
     chk(moderateLow >= 3, `U16 the same jump nods at 1.3σ (${moderateLow})`);
   }
+
+  // U17 — the action MIX weights pick the axis: 100% nod -> pitch pulses
+  // (with the small side garnish on yaw); 100% rotate -> pure yaw turns
+  // (pitch stays EXACTLY zero — drift carries no pitch); 100% lean ->
+  // pure roll tilts. The extremes also prove the normalization (100/0/0
+  // and 0/100/0 and 0/0/100 all behave as pure single-action mixes).
+  {
+    const run17 = (patch) => {
+      const rig = mkRig();
+      const layer = new ConversationalHead(rig.root);
+      layer.setConfig({ enabled: true, gain: 1, ...patch });
+      let maxP = 0, maxY = 0, maxR = 0;
+      for (let t = 0; t < 12; t += DT) {
+        const loud = t >= 3 && (t - 3) % 1.6 < 0.05 ? 0.5 : 0.2;
+        layer.update(DT, loud, "speaking");
+        const o = layer.lastOutput;
+        maxP = Math.max(maxP, Math.abs(o.pitch));
+        maxY = Math.max(maxY, Math.abs(o.yaw));
+        maxR = Math.max(maxR, Math.abs(o.roll));
+      }
+      return { maxP, maxY, maxR };
+    };
+    const nod = run17({ mixNod: 100, mixRotate: 0, mixLean: 0 });
+    const rot = run17({ mixNod: 0, mixRotate: 100, mixLean: 0 });
+    const lean = run17({ mixNod: 0, mixRotate: 0, mixLean: 100 });
+    chk(nod.maxP >= 1.5 && nod.maxR <= 2.6,
+      `U17 100% nod: pitch pulses ${nod.maxP.toFixed(2)} deg, roll stays within drift (${nod.maxR.toFixed(2)} <= 2.5°)`);
+    chk(rot.maxP === 0 && rot.maxY >= 1.5,
+      `U17 100% rotate: yaw turns ${rot.maxY.toFixed(2)} deg, pitch exactly 0 (${rot.maxP})`);
+    chk(lean.maxP === 0 && lean.maxR >= 1.5,
+      `U17 100% lean: roll tilts ${lean.maxR.toFixed(2)} deg, pitch exactly 0 (${lean.maxP})`);
+    // A mixed config produces all three axes over enough events
+    const rig = mkRig();
+    const layer = new ConversationalHead(rig.root);
+    layer.setConfig({ enabled: true, gain: 1, mixNod: 40, mixRotate: 30, mixLean: 30 });
+    let sawPitch = false, sawRoll = false;
+    for (let t = 0; t < 40; t += DT) {
+      const loud = t >= 3 && (t - 3) % 1.3 < 0.05 ? 0.5 : 0.2;
+      layer.update(DT, loud, "speaking");
+      const o = layer.lastOutput;
+      if (Math.abs(o.pitch) > 1) sawPitch = true;   // a nod fired
+      if (Math.abs(o.roll) > 2.8) sawRoll = true;   // beyond drift's 2.5° ceiling -> a lean fired
+    }
+    chk(sawPitch && sawRoll, `U17 a 40/30/30 mix produces both nods and leans over ${Math.round(40 / 1.3)} events`);
+  }
 }
 
 // ======================== integration: real Matt rig =======================
