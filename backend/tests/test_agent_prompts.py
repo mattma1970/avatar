@@ -21,11 +21,13 @@ class AgentPromptTests(unittest.TestCase):
         self.assertIn("use the registered web_search tool", policy)
         self.assertIn("do not write answer text in a tool-call response", policy)
         decision = SEARCH_DECISION_PROMPT.lower()
-        self.assertIn("use web_search before answering about changing facts", decision)
-        self.assertIn("latest/current/today", decision)
-        self.assertIn("asked to search or cite sources", decision)
-        self.assertIn("do not search stable facts", decision)
-        self.assertIn("not verified as current", decision)
+        self.assertIn("reasoner and synthesizer", decision)
+        self.assertIn("not a knowledge source", decision)
+        self.assertIn("always use the web_search tool", decision)
+        self.assertIn("never state specific facts", decision)
+        self.assertIn("answer directly only for", decision)
+        for exempt in ("small talk", "capabilities", "creative", "math and logic"):
+            self.assertIn(exempt, decision)
         messages = build_system_messages("Character persona.", search_available=True)
         self.assertIn(SEARCH_CAPABILITY_PROMPT, messages[0]["content"])
         self.assertIn(NO_CLOCK_PROMPT, messages[0]["content"])
@@ -38,6 +40,13 @@ class AgentPromptTests(unittest.TestCase):
         unavailable = build_system_messages(
             "Character persona.", search_available=False)
         self.assertIn(SEARCH_UNAVAILABLE_PROMPT, unavailable[0]["content"])
+
+    def test_intent_prompt_hint_is_prepended(self):
+        hint = "Use the 'weather_tool' to answer the following question."
+        messages = build_system_messages(
+            "Character persona.", search_available=True, prompt_hint=hint)
+        self.assertTrue(messages[0]["content"].startswith(hint + "\n\n"))
+        self.assertIn(SEARCH_DECISION_PROMPT, messages[0]["content"])
 
 
 if __name__ == "__main__":

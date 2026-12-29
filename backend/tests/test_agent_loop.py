@@ -1,9 +1,20 @@
 import json
 import unittest
 
+from app.agent.classifier import IntentClassifier, IntentResult
 from app.agent.loop import AgentLoop
 from app.agent.llm_client import LLMEvent, ToolCall
 from app.agent.tools import FirecrawlSearch, ToolRegistry
+
+
+class FixedClassifier(IntentClassifier):
+    """Test double: isolate loop behavior from pre-classifier routing."""
+
+    def __init__(self, result: IntentResult):
+        self.result = result
+
+    def classify(self, text, messages):
+        return self.result
 
 
 class FakeTool:
@@ -112,7 +123,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any(event.kind == "tool_activity" for event in output))
                 self.assertEqual(output[-1].text, "No lookup needed.")
 
-    async def test_general_knowledge_stream_does_not_execute_search(self):
+    async def test_factual_question_searches_before_llm_answer(self):
         tool = FakeTool()
         llm = FakeLLM([[LLMEvent(kind="text", text="The sky is blue.")]])
         loop = AgentLoop(llm, ToolRegistry([tool]))
@@ -120,11 +131,31 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         output = [event async for event in loop.stream(
             [{"role": "user", "content": "Why is the sky blue?"}])]
 
+        self.assertEqual(tool.calls, [{"query": "the sky blue"}])
+        self.assertEqual(
+            [(event.kind, event.text, event.segment) for event in output],
+            [
+                ("tool_activity", "", "answer"),
+                ("speech", "Okay, let me check that and get back to you.", "progress"),
+                ("tool_activity", "", "answer"),
+                ("tool_timing", "", "answer"),
+                ("speech", "The sky is blue.", "answer"),
+            ])
+        self.assertEqual(llm.calls[0]["tools"][0]["function"]["name"], "web_search")
+        self.assertEqual(llm.calls[0]["messages"][-1]["role"], "tool")
+
+    async def test_exempt_smalltalk_streams_without_search(self):
+        tool = FakeTool()
+        llm = FakeLLM([[LLMEvent(kind="text", text="Hello!")]])
+        loop = AgentLoop(llm, ToolRegistry([tool]))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "Hi there"}])]
+
         self.assertEqual(tool.calls, [])
         self.assertEqual(
             [(event.kind, event.text, event.segment) for event in output],
-            [("speech", "The sky is blue.", "answer")])
-        self.assertEqual(llm.calls[0]["tools"][0]["function"]["name"], "web_search")
+            [("speech", "Hello!", "answer")])
 
     async def test_search_ack_tool_result_and_final_answer_order(self):
         tool = FakeTool()
@@ -133,7 +164,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             [LLMEvent(kind="tool_calls", tool_calls=(call,))],
             [LLMEvent(kind="text", text="It is currently 10 degrees.")],
         ])
-        loop = AgentLoop(llm, ToolRegistry([tool]))
+        # Model-initiated tool call path: isolate from pre-classifier search
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(
+                IntentResult(intent="opinion", needs_search=False)))
 
         output = [event async for event in loop.stream(
             [{"role": "user", "content": "What's the weather now?"}])]
@@ -167,7 +202,11 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         ]
         responses.append([LLMEvent(kind="text", text="Here is the result.")])
         llm = FakeLLM(responses)
-        loop = AgentLoop(llm, ToolRegistry([tool]), max_tool_calls=100)
+        # Model-initiated tool loop: isolate from pre-classifier search
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]), max_tool_calls=100,
+            classifier=FixedClassifier(
+                IntentResult(intent="opinion", needs_search=False)))
 
         output = [event async for event in loop.stream(
             [{"role": "user", "content": "Search repeatedly"}])]
@@ -193,7 +232,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
                 ("speech", "I couldn't verify that with web search just now.", "answer"),
             ])
         self.assertEqual(output[2].activity_status, "error")
-        self.assertEqual(output[2].query, "current facts")
+        self.assertEqual(output[2].query, "current")
+        self.assertEqual(len(llm.calls), 0)
         self.assertFalse(any(event.kind == "tool_timing" for event in output))
 
 

@@ -87,7 +87,20 @@ class IntentClassifier(ABC):
 
     The agent loop is agnostic to the implementation — it only reads
     IntentResult fields and routes accordingly.
+
+    The golden prompt suite lives at
+    ``backend/tests/golden/intent_prompts.json`` and is executed by
+    ``backend/tests/test_intent_golden.py``. Add prompts there before
+    changing routing behavior.
+
+    ``supports_tool_routing`` tells the golden suite whether this
+    classifier implements intent-specific tool routing (populating
+    ``suggested_tool`` with registered tool names and a ``prompt_hint``
+    such as "Use the 'weather_tool' to answer the following question").
+    The regex classifier only routes to web_search today.
     """
+
+    supports_tool_routing: bool = False
 
     @abstractmethod
     def classify(self, text: str, messages: list[dict]) -> IntentResult:
@@ -124,11 +137,25 @@ class RegexClassifier(IntentClassifier):
     _EXEMPT_RULES: list[tuple[str, str]] = [
         (
             INTENT_SMALL_TALK,
-            r"^(?:hi|hello|hey|yo|howdy|good\s+(?:morning|afternoon|evening)|"
-            r"how\s+(?:are|r)\s+you|how.s\s+it\s+going|what.s\s+up|sup|"
-            r"thanks|thank\s+you|goodbye|bye|see\s+you|later|"
-            r"nice\s+to\s+meet\s+you|great|awesome|cool|perfect|"
-            r"ok|okay|alright|fine|good)\b",
+            # Anchored to the whole utterance: "Hi, what's the capital of
+            # France?" is a factual question, not small talk. (AVA-23
+            # golden suite)
+            r"^(?:"
+            r"(?:hi|hello|hey|yo|howdy)(?:\s+there)?"
+            r"(?:[,!. ]+\s*(?:how\s+(?:are|r)\s+you|"
+            r"how['’]s\s+it\s+going|what['’]s\s+up))?"
+            r"|good\s+(?:morning|afternoon|evening)"
+            r"|how\s+(?:are|r)\s+you|how['’]s\s+it\s+going|what['’]s\s+up|sup"
+            r"|(?:thanks|thank\s+you)"
+            r"(?:[, ]+(?:that(?:['’]s|\s+was|\s+is)\s+)?"
+            r"(?:helpful|great|useful|so\s+much|a\s+lot|for\s+(?:that|the\s+help)))?"
+            r"|(?:that(?:['’]s|\s+is)\s+)?(?:great|awesome|cool|perfect|good|nice)"
+            r"(?:[, ]+(?:thanks|thank\s+you))?"
+            r"|ok(?:ay)?|alright|fine|sure|got\s+it|sounds\s+good"
+            r"|goodbye|bye(?:-bye)?|see\s+you(?:\s+later)?|"
+            r"talk\s+to\s+you\s+later|later"
+            r"|nice\s+to\s+meet\s+you"
+            r")[\s!.,?]*$",
         ),
         (
             INTENT_INTROSPECTION,
@@ -138,7 +165,16 @@ class RegexClassifier(IntentClassifier):
             r"what\s+do\s+you\s+do|how\s+were\s+you\s+made|"
             r"what\s+model\s+are\s+you|are\s+you\s+(?:an?\s+)?"
             r"(?:ai|robot|avatar|human)|"
-            r"can\s+you\s+search|do\s+you\s+have\s+(?:web\s+)?search|"
+            r"can\s+you\s+search(?!\s+for\b)|"
+            r"do\s+you\s+have\s+(?:access\s+to\s+)?(?:a|an|any)?\s*"
+            r"(?:(?:web\s*)?search(?:\s+tool)?"
+            r"(?:\s+(?:the\s+(?:web|internet)|online))?|"
+            r"tool|internet|brows(?:e|ing))|"
+            r"are\s+you\s+(?:able\s+to\s+search|"
+            r"connected\s+to\s+the\s+(?:web|internet))|"
+            r"can\s+you\s+(?:browse|look\s+things\s+up)|"
+            r"can\s+you\s+(?:use|access)\s+(?:a|the|any)?\s*"
+            r"(?:web\s*search|search|tool|internet)|"
             r"what\s+tools\s+do\s+you\s+have|"
             r"what.s\s+your\s+(?:voice|face))\b",
         ),
@@ -201,13 +237,50 @@ class RegexClassifier(IntentClassifier):
         re.IGNORECASE,
     )
 
+    # Explicit negation: "don't search the web, explain..." — respect the
+    # user's instruction and answer without forcing a search.
+    _NO_SEARCH_RE = re.compile(
+        r"\b(?:don['’]t|do\s+not|no\s+need\s+to|without)\s+(?:web\s+)?"
+        r"(?:search(?:ing)?|look(?:ing)?\s+(?:it\s+)?up|brows(?:e|ing))"
+        r"|\bno\s+(?:web\s+)?search\b",
+        re.IGNORECASE,
+    )
+
+    # Capability questions mentioning search ("Do you have access to
+    # search the web?", "Can you browse the web?") are introspection,
+    # not commands to search. Checked before explicit-search patterns.
+    _CAPABILITY_SEARCH_RE = re.compile(
+        r"^(?:"
+        r"do\s+you\s+have\s+(?:access\s+to\s+)?(?:a|an|any)?\s*"
+        r"(?:(?:web\s*)?search(?:\s+tool)?"
+        r"(?:\s+(?:the\s+(?:web|internet)|online))?|"
+        r"tool|internet|brows(?:e|ing))"
+        r"|can\s+you\s+search(?:\s+(?:the\s+(?:web|internet)|online))?"
+        r"|can\s+you\s+browse(?:\s+the\s+(?:web|internet))?"
+        r"|can\s+you\s+(?:use|access)\s+(?:a|the|any)?\s*"
+        r"(?:web\s*search|search|tool|internet)"
+        r"|are\s+you\s+(?:able\s+to\s+search|"
+        r"connected\s+to\s+the\s+(?:web|internet))"
+        r"|can\s+you\s+look\s+things\s+up"
+        r")\s*[?.!]*$",
+        re.IGNORECASE,
+    )
+
     def classify(self, text: str, messages: list[dict]) -> IntentResult:
         t = text.strip()
         if not t:
             return IntentResult(
                 intent=INTENT_SMALL_TALK, needs_search=False)
 
-        # 1. Explicit search commands always search
+        # 0. User explicitly said not to search
+        if self._NO_SEARCH_RE.search(t):
+            return IntentResult(intent=INTENT_META, needs_search=False)
+
+        # 1. Search capability questions are introspection
+        if self._CAPABILITY_SEARCH_RE.search(t):
+            return IntentResult(intent=INTENT_INTROSPECTION, needs_search=False)
+
+        # 2. Explicit search commands always search
         if self._EXPLICIT_SEARCH_RE.search(t):
             query = self._extract_search_query(t)
             return IntentResult(
@@ -249,10 +322,15 @@ class RegexClassifier(IntentClassifier):
     def _extract_search_query(text: str) -> str:
         """Extract the query from an explicit search command."""
         t = text.strip()
+        # Strip politeness/question prefixes ("Can you search for X?")
+        t = re.sub(
+            r"^(?:hey|ok(?:ay)?|please|could\s+you|can\s+you|would\s+you)\s+",
+            "", t, flags=re.IGNORECASE).strip()
         # Remove "search for", "look up", etc.
         t = re.sub(
             r"\b(?:search\s+(?:the\s+)?(?:web|internet|online)\s+for\s*|"
-            r"search\s+for\s*|web\s+search\s*|look\s+up\s*)",
+            r"search\s+(?:the\s+)?(?:web|internet|online)\s*|"
+            r"search\s+for\s*|web\s+search(?:\s+for)?\s*|look\s+up\s*)",
             "", t, flags=re.IGNORECASE).strip()
         # Remove trailing "and tell me..." clauses
         t = re.sub(
@@ -270,10 +348,10 @@ class RegexClassifier(IntentClassifier):
             r"would\s+you|tell\s+me|"
             r"what(?:'s|\s+is|\s+are)|"
             r"who(?:'s|\s+is|\s+are)|"
-            r"when(?:'s|\s+is|\s+did)|"
-            r"where(?:'s|\s+is|\s+are)|"
+            r"when(?:'s|\s+was|\s+were|\s+is|\s+did|\s+does|\s+do)|"
+            r"where(?:'s|\s+is|\s+are|\s+was|\s+were)|"
             r"why(?:'s|\s+is|\s+are)|"
-            r"how(?:'s|\s+is|\s+do|\s+does|\s+did))\s*",
+            r"how(?:'s|\s+is|\s+are|\s+does|\s+did|\s+do|\s+can))\s*",
             "", q, flags=re.IGNORECASE).strip()
         q = q.rstrip("?.! ").strip()
         return q[:500] if q else text.strip()[:500]

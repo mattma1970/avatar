@@ -1,0 +1,860 @@
+{
+  "version": 1,
+  "description": "Golden prompt set for the avatar intent classifier (AVA-23). Contract: the model is a reasoner, not a knowledge source — only the exempt categories answer directly; everything else searches. Routing expectations are future-gated on IntentClassifier.supports_tool_routing.",
+  "cases": [
+    {
+      "id": "smalltalk_greeting_hi",
+      "category": "smalltalk",
+      "text": "Hi there",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_greeting_hello",
+      "category": "smalltalk",
+      "text": "Hello!",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_checkin",
+      "category": "smalltalk",
+      "text": "Hey, how's it going?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_good_morning",
+      "category": "smalltalk",
+      "text": "Good morning",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_thanks_helpful",
+      "category": "smalltalk",
+      "text": "Thanks, that was helpful",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_thank_you_so_much",
+      "category": "smalltalk",
+      "text": "Thank you so much",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_goodbye",
+      "category": "smalltalk",
+      "text": "Goodbye",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_nice_to_meet_you",
+      "category": "smalltalk",
+      "text": "Nice to meet you",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_okay",
+      "category": "smalltalk",
+      "text": "Okay",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_thats_perfect_thanks",
+      "category": "smalltalk",
+      "text": "That's perfect, thanks",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+
+    {
+      "id": "intro_capabilities",
+      "category": "introspection",
+      "text": "What can you do?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_who_are_you",
+      "category": "introspection",
+      "text": "Who are you?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_name",
+      "category": "introspection",
+      "text": "What's your name?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_how_do_you_work",
+      "category": "introspection",
+      "text": "How do you work?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_about_yourself",
+      "category": "introspection",
+      "text": "Tell me about yourself",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_model",
+      "category": "introspection",
+      "text": "What model are you?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_are_you_ai",
+      "category": "introspection",
+      "text": "Are you an AI?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_websearch_tool_access",
+      "category": "introspection",
+      "text": "Do you have access to a websearch tool?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_web_search",
+      "category": "introspection",
+      "text": "Do you have web search?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_access_to_search_web",
+      "category": "introspection",
+      "text": "Do you have access to search the web?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_internet",
+      "category": "introspection",
+      "text": "Are you connected to the internet?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_browse_web",
+      "category": "introspection",
+      "text": "Can you browse the web?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_can_you_search",
+      "category": "introspection",
+      "text": "Can you search the web?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_look_things_up",
+      "category": "introspection",
+      "text": "Can you look things up?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_tools",
+      "category": "introspection",
+      "text": "What tools do you have?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "intro_voice",
+      "category": "introspection",
+      "text": "What's your voice?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+
+    {
+      "id": "creative_story_robot",
+      "category": "creative",
+      "text": "Tell me a short story about a robot",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_joke",
+      "category": "creative",
+      "text": "Tell me a joke",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_poem_ocean",
+      "category": "creative",
+      "text": "Write a poem about the ocean",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_haiku_rain",
+      "category": "creative",
+      "text": "Write me a haiku about rain",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_song_summer",
+      "category": "creative",
+      "text": "Compose a song about summer",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_make_something_up",
+      "category": "creative",
+      "text": "Make something up",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_roleplay",
+      "category": "creative",
+      "text": "Let's roleplay a detective interview",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_city_on_mars",
+      "category": "creative",
+      "text": "Be creative and describe a city on Mars",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "creative_invent_holiday",
+      "category": "creative",
+      "text": "Invent a new holiday",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+
+    {
+      "id": "math_add",
+      "category": "math",
+      "text": "What is 2 + 2?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_multiply",
+      "category": "math",
+      "text": "What's 12 * 34?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_calculate",
+      "category": "math",
+      "text": "Can you calculate 15 * 37?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_divide",
+      "category": "math",
+      "text": "Calculate 100 / 4",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_solve",
+      "category": "math",
+      "text": "Solve 3x + 5 = 20",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_decimal",
+      "category": "math",
+      "text": "What is 3.14 * 2?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_bare_arithmetic",
+      "category": "math",
+      "text": "42 * 17",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_how_much",
+      "category": "math",
+      "text": "How much is 8 + 9?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_syllogism",
+      "category": "math",
+      "text": "If all cats are mammals and all mammals are animals, are cats animals?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+    {
+      "id": "math_logic_puzzle",
+      "category": "math",
+      "text": "Can you solve this logic puzzle: three friends share ten apples?",
+      "expect": { "intent": "math", "needs_search": false }
+    },
+
+    {
+      "id": "meta_repeat_that",
+      "category": "meta_conversation",
+      "text": "Repeat that",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_say_that_again",
+      "category": "meta_conversation",
+      "text": "Say that again",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_what_did_you_say",
+      "category": "meta_conversation",
+      "text": "What did you say?",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_tell_me_more",
+      "category": "meta_conversation",
+      "text": "Tell me more",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_elaborate",
+      "category": "meta_conversation",
+      "text": "Elaborate",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_go_on",
+      "category": "meta_conversation",
+      "text": "Go on",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_summarize_that",
+      "category": "meta_conversation",
+      "text": "Summarize that",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_key_points",
+      "category": "meta_conversation",
+      "text": "What are the key points?",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_second_one",
+      "category": "meta_conversation",
+      "text": "What about the second one?",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_explain_that",
+      "category": "meta_conversation",
+      "text": "Can you explain that?",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_followup_summarize_after_search",
+      "category": "meta_conversation",
+      "text": "Summarize that",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        {
+          "role": "tool",
+          "tool_call_id": "call_1",
+          "content": "{\"results\":[{\"title\":\"Paris\",\"url\":\"https://example.test\",\"snippet\":\"Paris is the capital of France.\"}]}"
+        }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "meta_followup_second_result_after_search",
+      "category": "meta_conversation",
+      "text": "What about the second one?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        {
+          "role": "tool",
+          "tool_call_id": "call_1",
+          "content": "{\"results\":[{\"title\":\"Paris\",\"url\":\"https://example.test\",\"snippet\":\"Paris is the capital of France.\"}]}"
+        }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "factual_followup_new_question_after_search",
+      "category": "factual",
+      "text": "What is the population of Paris?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        {
+          "role": "tool",
+          "tool_call_id": "call_1",
+          "content": "{\"results\":[{\"title\":\"Paris\",\"url\":\"https://example.test\",\"snippet\":\"Paris is the capital of France.\"}]}"
+        }
+      ],
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["population", "paris"]
+      }
+    },
+
+    {
+      "id": "opinion_music",
+      "category": "opinion",
+      "text": "What do you think about music?",
+      "expect": { "intent": "opinion", "needs_search": false }
+    },
+    {
+      "id": "opinion_pizza",
+      "category": "opinion",
+      "text": "Do you like pizza?",
+      "expect": { "intent": "opinion", "needs_search": false }
+    },
+    {
+      "id": "opinion_favorite_color",
+      "category": "opinion",
+      "text": "What's your favorite color?",
+      "expect": { "intent": "opinion", "needs_search": false }
+    },
+    {
+      "id": "opinion_rainy_days",
+      "category": "opinion",
+      "text": "Do you like rainy days?",
+      "expect": { "intent": "opinion", "needs_search": false }
+    },
+
+    {
+      "id": "explicit_web_quantum",
+      "category": "explicit_search",
+      "text": "Search the web for quantum computing breakthroughs",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query": "quantum computing breakthroughs"
+      }
+    },
+    {
+      "id": "explicit_search_mars",
+      "category": "explicit_search",
+      "text": "Search for the latest Mars rover news",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["mars", "rover"]
+      }
+    },
+    {
+      "id": "explicit_look_up_weather",
+      "category": "explicit_search",
+      "text": "Look up the weather in Paris",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["weather", "paris"]
+      }
+    },
+    {
+      "id": "explicit_web_search_cars",
+      "category": "explicit_search",
+      "text": "Web search for electric car sales 2026",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query": "electric car sales 2026"
+      }
+    },
+    {
+      "id": "explicit_search_online_laptops",
+      "category": "explicit_search",
+      "text": "Search online for the best budget laptops",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["budget", "laptops"]
+      }
+    },
+    {
+      "id": "explicit_can_you_search_for",
+      "category": "explicit_search",
+      "text": "Can you search for quantum computing?",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query": "quantum computing"
+      }
+    },
+    {
+      "id": "explicit_search_with_summary_tail",
+      "category": "explicit_search",
+      "text": "Search the web for the latest NASA Artemis update and summarize what you find.",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query": "the latest NASA Artemis update"
+      }
+    },
+
+    {
+      "id": "factual_president_us",
+      "category": "factual",
+      "text": "Who is the president of the United States?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["president", "united states"]
+      }
+    },
+    {
+      "id": "factual_capital_france",
+      "category": "factual",
+      "text": "What is the capital of France?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["capital", "france"]
+      }
+    },
+    {
+      "id": "factual_moon_landing",
+      "category": "factual",
+      "text": "When was the moon landing?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["moon", "landing"]
+      }
+    },
+    {
+      "id": "factual_sky_blue",
+      "category": "factual",
+      "text": "Why is the sky blue?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["sky", "blue"]
+      }
+    },
+    {
+      "id": "factual_latest_python",
+      "category": "factual",
+      "text": "What is the latest version of Python?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["latest", "python"]
+      }
+    },
+    {
+      "id": "factual_car_engine",
+      "category": "factual",
+      "text": "How does a car engine work?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["car engine", "work"]
+      }
+    },
+    {
+      "id": "factual_tech_news",
+      "category": "factual",
+      "text": "What happened in tech news today?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["tech news"]
+      }
+    },
+    {
+      "id": "factual_quantum_computing",
+      "category": "factual",
+      "text": "What is quantum computing?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["quantum computing"]
+      }
+    },
+    {
+      "id": "factual_world_cup",
+      "category": "factual",
+      "text": "Who won the 2022 World Cup?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["2022", "world cup"]
+      }
+    },
+    {
+      "id": "factual_tokyo_population",
+      "category": "factual",
+      "text": "What is the population of Tokyo?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["population", "tokyo"]
+      }
+    },
+    {
+      "id": "factual_mount_everest",
+      "category": "factual",
+      "text": "Where is Mount Everest?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["mount everest"]
+      }
+    },
+    {
+      "id": "factual_photosynthesis",
+      "category": "factual",
+      "text": "Define photosynthesis",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["photosynthesis"]
+      }
+    },
+    {
+      "id": "factual_black_hole",
+      "category": "factual",
+      "text": "What is a black hole?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["black hole"]
+      }
+    },
+    {
+      "id": "factual_ada_lovelace",
+      "category": "factual",
+      "text": "Who was Ada Lovelace?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["ada lovelace"]
+      }
+    },
+    {
+      "id": "factual_nobel_physics",
+      "category": "factual",
+      "text": "Who won the 2024 Nobel Prize in Physics?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["2024", "nobel"]
+      }
+    },
+    {
+      "id": "factual_longest_river",
+      "category": "factual",
+      "text": "What is the longest river in Africa?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["longest river", "africa"]
+      }
+    },
+    {
+      "id": "factual_definition_serendipity",
+      "category": "factual",
+      "text": "What does serendipity mean?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["serendipity"]
+      }
+    },
+    {
+      "id": "factual_daily_water",
+      "category": "factual",
+      "text": "How much water should a person drink daily?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["water", "daily"]
+      }
+    },
+    {
+      "id": "factual_latest_iphone",
+      "category": "factual",
+      "text": "What are the specifications of the latest iPhone?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["iphone"]
+      }
+    },
+    {
+      "id": "factual_light_vs_sound",
+      "category": "factual",
+      "text": "Which is faster, light or sound?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["faster", "light", "sound"]
+      }
+    },
+
+    {
+      "id": "boundary_weather_is_not_introspection",
+      "category": "boundary",
+      "text": "Do you have the weather?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["weather"]
+      }
+    },
+    {
+      "id": "boundary_search_engine_is_factual",
+      "category": "boundary",
+      "text": "What is a search engine?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["search engine"]
+      }
+    },
+    {
+      "id": "boundary_search_negation_is_respected",
+      "category": "boundary",
+      "text": "Don't search the web; explain how web search works instead.",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "boundary_year_is_not_math",
+      "category": "boundary",
+      "text": "What is the 2024 Olympics?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["2024", "olympics"]
+      }
+    },
+    {
+      "id": "boundary_creative_about_moon_landing",
+      "category": "boundary",
+      "text": "Write a poem about the moon landing",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "boundary_creative_about_history",
+      "category": "boundary",
+      "text": "Tell me a story about the history of Rome",
+      "expect": { "intent": "creative", "needs_search": false }
+    },
+    {
+      "id": "boundary_meta_about_weather",
+      "category": "boundary",
+      "text": "What did you say about the weather?",
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "boundary_greeting_plus_factual",
+      "category": "boundary",
+      "text": "Hi, what's the capital of France?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["capital", "france"]
+      }
+    },
+    {
+      "id": "boundary_thanks_plus_factual",
+      "category": "boundary",
+      "text": "Thanks, what is the capital of France?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["capital", "france"]
+      }
+    },
+    {
+      "id": "boundary_how_many_is_factual",
+      "category": "boundary",
+      "text": "How many legs does a spider have?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["legs", "spider"]
+      }
+    },
+    {
+      "id": "boundary_bare_search_capability",
+      "category": "boundary",
+      "text": "Can you search?",
+      "expect": { "intent": "introspection", "needs_search": false }
+    },
+    {
+      "id": "boundary_search_request_with_object",
+      "category": "boundary",
+      "text": "Can you search for the latest AI news?",
+      "expect": {
+        "intent": "explicit_search",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["latest", "ai news"]
+      }
+    },
+
+    {
+      "id": "routing_weather_london",
+      "category": "tool_routing",
+      "text": "What's the weather in London right now?",
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "weather_tool",
+        "prompt_hint_contains": "use the 'weather_tool' to answer the following question"
+      }
+    },
+    {
+      "id": "routing_weather_seattle",
+      "category": "tool_routing",
+      "text": "Will it rain in Seattle tomorrow?",
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "weather_tool",
+        "prompt_hint_contains": "use the 'weather_tool' to answer the following question"
+      }
+    },
+    {
+      "id": "routing_weather_tokyo",
+      "category": "tool_routing",
+      "text": "What's the temperature in Tokyo?",
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "weather_tool",
+        "prompt_hint_contains": "use the 'weather_tool' to answer the following question"
+      }
+    },
+    {
+      "id": "routing_stock_apple",
+      "category": "tool_routing",
+      "text": "What is the stock price of Apple?",
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "stock_tool",
+        "prompt_hint_contains": "use the 'stock_tool' to answer the following question"
+      }
+    }
+  ]
+}
