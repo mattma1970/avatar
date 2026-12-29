@@ -83,6 +83,14 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechGain.toFixed(1)}×</span>
       </label>
+      <label className="gaze-row" title="Ceiling for the nod rotation, in degrees — a barely-emphasized syllable nods a quarter of this, a strong one the full amount.">
+        <span>Nod max</span>
+        <input
+          type="range" min={1} max={8} step={0.5} value={cfg.speechNodMax}
+          onChange={(e) => set({ speechNodMax: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodMax.toFixed(1)}°</span>
+      </label>
       <label className="gaze-row" title="How quickly a nod dips down, in seconds — lower is snappier.">
         <span>Nod speed</span>
         <input

@@ -10,13 +10,16 @@ import type { AvatarState } from "./types";
  *      · slow irregular yaw/tilt drift (turns and tilts, ~2–4°) while the
  *        voice is audible — the pitch axis belongs to the nods, so drift
  *        can never stack onto a nod;
- *      · a small emphasis nod (2–5° pitch) on loudness jumps — an RMS
- *        z-score against a rolling ~1.6 s baseline — with a minimum gap
+ *      · a small emphasis nod on loudness jumps — an RMS z-score against a
+ *        rolling ~1.6 s baseline — whose amplitude maps proportionally onto
+ *        a user-tunable ceiling (Nod max, degrees), with a minimum gap
  *        (~0.4 s) that GROWS with recent nod density plus a hard rate cap
  *        (6 per 12 s), so the head never bobs even under constant emphasis;
- *        each nod dips with a small randomly-chosen left/right rotation
- *        (1.5–3°) so no two nods repeat in a single plane, and the dip /
- *        recovery times are user-tunable (Gaze panel, persisted);
+ *        the pulse is EASED (smoothstep — zero slope at the endpoints; a
+ *        linear ramp reads mechanical), its dip/recovery times are
+ *        user-tunable, and each nod dips with a small random left/right
+ *        rotation (a fraction of its amplitude, ≤ 3°) so no two nods
+ *        repeat in a single plane;
  *      · smooth settle back to the idle baseline during pauses ≥ ~0.3 s
  *        (sentence gaps read as silence; barge-in/cancel settles for free —
  *        audio stops, the envelope falls, the targets return to zero).
@@ -53,16 +56,20 @@ const NOD_GAP = 0.4;          // min s between emphasis nods…
 const GAP_STEP = 0.25;        // …growing by this per recent nod — constant
                               // emphasis degrades to organic spacing, never a bob
 const NOD_WINDOW = 12, NOD_CAP = 6; // hard rate cap: nods per window
-const NOD_MIN = 2, NOD_MAX = 5;     // emphasis nod amplitude (deg, at gain 1)
-// The nod's dip and recovery times (s) — user-tunable in the Gaze panel and
-// persisted with GazeConfig (AVA-31 judgment: fixed snappy pulses read
-// mechanical; slower defaults + a knob to taste).
+// The nod's tunables (AVA-31 judgment feedback): the rotation CEILING in
+// degrees (a loudness jump maps proportionally onto it — a barely-emphasized
+// syllable nods a quarter of it, a strong one the full amount), and the
+// dip/recovery times. All persisted with GazeConfig, rendered in the Gaze
+// panel.
+const DEF_NOD_MAX = 5;
+const NOD_MAX_RANGE = [1, 8] as const;
 const DEF_NOD_RISE = 0.16, DEF_NOD_FALL = 0.40;
 const NOD_DIP_RANGE = [0.06, 0.5] as const;
 const NOD_RECOVER_RANGE = [0.15, 1.2] as const;
-// Each nod dips with a small randomly-chosen left/right rotation (deg) so
-// they never repeat in a single plane (AVA-31 judgment feedback).
-const NOD_SIDE_MIN = 1.5, NOD_SIDE_MAX = 3;
+// Each nod dips with a small randomly-chosen left/right rotation — a
+// FRACTION of its amplitude, capped at 3 deg — so no two nods repeat in a
+// single plane (AVA-31 judgment feedback).
+const NOD_SIDE_MAX = 3;
 const DRIFT_YAW = 3, DRIFT_TILT = 2.5;  // drift range (deg, at gain 1) — turns and
                                         // TILTS only; the pitch axis belongs to nods
 const DRIFT_REPICK_MIN = 1.5, DRIFT_REPICK_MAX = 3.5;     // s between new drift targets
@@ -74,6 +81,22 @@ const AXIS_CAP = 8;           // ABSOLUTE per-axis cap — no setting can exceed
 
 const rad = (deg: number) => deg * Math.PI / 180;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+/** Smoothstep: zero slope at both ends — the eased nod shape. A linear
+ *  ramp reads mechanical; this accelerates in and decelerates out. */
+const smooth = (x: number) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
+
+/** The tunable speech-head settings (the AVA-31 slice of GazeConfig). */
+export interface SpeechHeadConfig {
+  enabled: boolean;
+  /** Global magnitude multiplier (0–2; 0 ≡ off). */
+  gain: number;
+  /** Seconds for a nod to dip (lower = snappier). */
+  nodDip: number;
+  /** Seconds for the head to recover after a nod (lower = snappier). */
+  nodRecover: number;
+  /** Ceiling for the nod rotation, degrees. */
+  nodMax: number;
+}
 
 export class ConversationalHead {
   private head: THREE.Object3D | null = null;
@@ -96,6 +119,7 @@ export class ConversationalHead {
   private nodYawAmp = 0; // the nod's random left/right companion rotation
   private nodRise = DEF_NOD_RISE; // dip time (s, user-tunable)
   private nodFall = DEF_NOD_FALL; // recovery time (s, user-tunable)
+  private nodMax = DEF_NOD_MAX;   // rotation ceiling (deg, user-tunable)
   private nodTimes: number[] = [];
 
   // drift (current / target, degrees — yaw and tilt only; pitch is the
@@ -141,11 +165,12 @@ export class ConversationalHead {
     return { yaw: this.outYaw, pitch: this.outPitch, roll: this.outRoll };
   }
 
-  setConfig(enabled: boolean, gain: number, nodDip?: number, nodRecover?: number): void {
-    this.enabled = enabled;
-    this.gain = clamp(gain, 0, 2);
-    if (nodDip !== undefined) this.nodRise = clamp(nodDip, ...NOD_DIP_RANGE);
-    if (nodRecover !== undefined) this.nodFall = clamp(nodRecover, ...NOD_RECOVER_RANGE);
+  setConfig(cfg: Partial<SpeechHeadConfig>): void {
+    if (cfg.enabled !== undefined) this.enabled = cfg.enabled;
+    if (cfg.gain !== undefined) this.gain = clamp(cfg.gain, 0, 2);
+    if (cfg.nodDip !== undefined) this.nodRise = clamp(cfg.nodDip, ...NOD_DIP_RANGE);
+    if (cfg.nodRecover !== undefined) this.nodFall = clamp(cfg.nodRecover, ...NOD_RECOVER_RANGE);
+    if (cfg.nodMax !== undefined) this.nodMax = clamp(cfg.nodMax, ...NOD_MAX_RANGE);
   }
 
   /** The user produced speech (an interim recognizer result arrived).
@@ -198,11 +223,14 @@ export class ConversationalHead {
         this.nodTimes.push(this.t);
         if (this.nodTimes.length > 32) this.nodTimes.shift();
         this.nodT = 0;
-        // bigger jump over the baseline → bigger nod (NOD_MIN..NOD_MAX)
-        this.nodAmp = NOD_MIN + clamp((z - EMPH_Z) / 3.5, 0, 1) * (NOD_MAX - NOD_MIN);
-        // …plus a small random left/right rotation: no two nods in one plane
+        // The loudness jump maps proportionally onto the user-tunable
+        // ceiling: a barely-emphasized syllable nods a quarter of it, a
+        // strong one the full amount.
+        const zf = clamp((z - EMPH_Z) / 3.5, 0, 1);
+        this.nodAmp = this.nodMax * (0.25 + 0.75 * zf);
+        // …plus a small random left/right rotation, a fraction of the nod:
         this.nodYawAmp = (Math.random() < 0.5 ? -1 : 1)
-          * (NOD_SIDE_MIN + Math.random() * (NOD_SIDE_MAX - NOD_SIDE_MIN));
+          * Math.min(this.nodAmp * (0.4 + Math.random() * 0.35), NOD_SIDE_MAX);
       }
     }
 
@@ -230,25 +258,26 @@ export class ConversationalHead {
           && this.t - this.lastBeat >= BEAT_GAP) {
         this.lastBeat = this.t;
         this.beatT = 0;
-        this.beatAmp = BEAT_MIN + Math.random() * (BEAT_MAX - BEAT_MIN);
+        this.beatAmp = (BEAT_MIN + Math.random() * (BEAT_MAX - BEAT_MIN))
+          * (this.nodMax / DEF_NOD_MAX);
         this.beatOnTilt = Math.random() < 0.3; // mostly nods, occasional tilts
         this.beatYawAmp = (Math.random() < 0.5 ? -1 : 1)
-          * (NOD_SIDE_MIN + Math.random() * (NOD_SIDE_MAX - NOD_SIDE_MIN));
+          * Math.min(this.beatAmp * (0.4 + Math.random() * 0.35), NOD_SIDE_MAX);
       }
     }
 
     // ---- pulses -------------------------------------------------------------
-    // One shape for every pulse (emphasis + affirmations), driven by the
-    // user-tunable dip/recovery times; each nod carries its own small
-    // random left/right rotation so no two nods repeat in a single plane.
+    // One EASED shape for every pulse (smoothstep — zero slope at each
+    // phase's endpoints): the nod accelerates in, eases to its peak and
+    // eases back out. A linear ramp reads mechanical.
     let nodPitch = 0, nodYaw = 0;
     if (this.nodT >= 0) {
       this.nodT += dt;
       if (this.nodT >= this.nodRise + this.nodFall) this.nodT = -1;
       else {
         const s = this.nodT < this.nodRise
-          ? this.nodT / this.nodRise
-          : 1 - (this.nodT - this.nodRise) / this.nodFall;
+          ? smooth(this.nodT / this.nodRise)
+          : 1 - smooth((this.nodT - this.nodRise) / this.nodFall);
         nodPitch = -this.nodAmp * s;
         nodYaw = this.nodYawAmp * s;
       }
@@ -259,8 +288,8 @@ export class ConversationalHead {
       if (this.beatT >= this.nodRise + this.nodFall) this.beatT = -1;
       else {
         const s = this.beatT < this.nodRise
-          ? this.beatT / this.nodRise
-          : 1 - (this.beatT - this.nodRise) / this.nodFall;
+          ? smooth(this.beatT / this.nodRise)
+          : 1 - smooth((this.beatT - this.nodRise) / this.nodFall);
         if (this.beatOnTilt) beatRoll = this.beatAmp * s;
         else { beatPitch = -this.beatAmp * s; beatYaw = this.beatYawAmp * s; }
       }

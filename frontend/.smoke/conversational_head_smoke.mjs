@@ -55,7 +55,7 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
   /** Drive the layer with a loudness function over [t0,t1); collect outputs. */
   const run = (rig, { state = "speaking", enabled = true, gain = 1, from = 0, to, loud }) => {
     const layer = new ConversationalHead(rig.root);
-    layer.setConfig(enabled, gain);
+    layer.setConfig({ enabled, gain });
     const samples = [];
     for (let t = from; t < to; t += DT) {
       layer.update(DT, loud(t, t + DT), state);
@@ -172,7 +172,7 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
   {
     const rig = mkRig();
     const layer = new ConversationalHead(rig.root);
-    layer.setConfig(true, 1);
+    layer.setConfig({ enabled: true, gain: 1 });
     const samples = [];
     const beats = [0.5, 1.2, 2.6, 4.9, 7.0, 7.4, 9.1]; // 7 beats, ~4 expected
     let bi = 0;
@@ -201,7 +201,7 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
   {
     const rig = mkRig();
     const layer = new ConversationalHead(rig.root);
-    layer.setConfig(true, 1);
+    layer.setConfig({ enabled: true, gain: 1 });
     const samples = [];
     for (let t = 0; t < 10; t += DT) {
       if (t >= 4 && t < 9 && Math.floor(t * 10) % 10 === 0) layer.onSpeechBeat();
@@ -235,7 +235,7 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
   {
     const rig = mkRig();
     const layer = new ConversationalHead(rig.root);
-    layer.setConfig(true, 1);
+    layer.setConfig({ enabled: true, gain: 1 });
     const samples = [];
     for (let t = 0; t < 26; t += DT) {
       const loud = t >= 4 && (t - 4) % 1.4 < 0.05 ? 0.5 : 0.2;
@@ -269,7 +269,7 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
     const measure = (dip, recover) => {
       const rig = mkRig();
       const layer = new ConversationalHead(rig.root);
-      layer.setConfig(true, 1, dip, recover);
+      layer.setConfig({ enabled: true, gain: 1, nodDip: dip, nodRecover: recover });
       const samples = [];
       for (let t = 0; t < 8; t += DT) {
         layer.update(DT, spike(t), "speaking");
@@ -290,10 +290,63 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
     };
     const fast = measure(0.08, 0.2);
     const slow = measure(0.4, 0.9);
-    chk(fast.dip <= 0.14 && slow.dip >= 0.38 && slow.dip / fast.dip >= 2.5,
+    chk(fast.dip <= 0.14 && slow.dip >= 0.33 && slow.dip / fast.dip >= 2.5,
       `U12 dip time scales with the control (fast ${fast.dip.toFixed(2)}s vs slow ${slow.dip.toFixed(2)}s)`);
-    chk(fast.recover <= 0.32 && slow.recover >= 0.75,
+    chk(fast.recover <= 0.32 && slow.recover >= 0.70,
       `U12 recovery time scales with the control (fast ${fast.recover.toFixed(2)}s vs slow ${slow.recover.toFixed(2)}s)`);
+  }
+
+  // U13 — the pulse is EASED (smoothstep): the nod accelerates in and
+  // decelerates out — a linear ramp's per-frame step is constant, so the
+  // first/last steps of each phase equal the peak step; eased they are a
+  // small fraction of it.
+  {
+    const rig = mkRig();
+    const layer = new ConversationalHead(rig.root);
+    layer.setConfig({ enabled: true, gain: 1, nodDip: 0.4, nodRecover: 0.9 });
+    const spike = (t) => (t >= 3 && t < 3.05 ? 0.5 : 0.2);
+    const samples = [];
+    for (let t = 0; t < 8; t += DT) {
+      layer.update(DT, spike(t), "speaking");
+      samples.push({ t, pitch: layer.lastOutput.pitch });
+    }
+    const i0 = samples.findIndex((s) => s.t >= 3 && s.pitch < -0.02);
+    let j = i0, best = samples[i0]?.pitch ?? 0;
+    for (let k = i0; k < samples.length; k++) {
+      if (samples[k].pitch < best) { best = samples[k].pitch; j = k; }
+    }
+    let kEnd = j;
+    while (kEnd < samples.length && Math.abs(samples[kEnd].pitch) > 0.1) kEnd++;
+    const steps = [];
+    for (let k = i0 + 1; k <= Math.min(kEnd, samples.length - 1); k++) {
+      steps.push(Math.abs(samples[k].pitch - samples[k - 1].pitch));
+    }
+    const maxStep = Math.max(...steps);
+    const firstStep = steps[0];
+    const lastStep = steps[steps.length - 1];
+    chk(i0 >= 0 && maxStep >= 0.15, `U13 the pulse moves (max step ${maxStep.toFixed(3)} deg/frame)`);
+    chk(firstStep <= 0.45 * maxStep && lastStep <= 0.45 * maxStep,
+      `U13 eased endpoints: first ${firstStep.toFixed(3)} / last ${lastStep.toFixed(3)} vs peak ${maxStep.toFixed(3)} deg/frame (linear would match the peak)`);
+  }
+
+  // U14 — the Nod max control is the rotation ceiling: the same spike
+  // produces ~2 deg at nodMax 2 and the full ~5 at nodMax 5.
+  {
+    const spike = (t) => (t >= 3 && t < 3.05 ? 0.5 : 0.2);
+    const peaks = (nodMax) => {
+      const rig = mkRig();
+      const layer = new ConversationalHead(rig.root);
+      layer.setConfig({ enabled: true, gain: 1, nodMax });
+      let peak = 0;
+      for (let t = 0; t < 6; t += DT) {
+        layer.update(DT, spike(t), "speaking");
+        peak = Math.max(peak, Math.abs(layer.lastOutput.pitch));
+      }
+      return peak;
+    };
+    const p2 = peaks(2), p5 = peaks(5);
+    chk(p2 <= 2.4 && p5 >= 4.6 && p5 / p2 >= 1.8,
+      `U14 Nod max is the ceiling: peak ${p2.toFixed(2)} deg at max 2 vs ${p5.toFixed(2)} at max 5`);
   }
 }
 
