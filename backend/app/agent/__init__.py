@@ -6,12 +6,23 @@ is only the client: it streams chat-completion deltas and re-chunks them
 into SPEAKABLE sentences, so the orchestrator can feed each one into the
 existing TTS + NIM + face pipeline as soon as it is complete — the avatar
 starts talking while the LLM is still generating.
+
+The IntentClassifier (classifier.py) routes each message: exempt categories
+go straight to the model; everything else fires a web search first. The
+classifier is abstracted so the regex implementation can be swapped for a
+decision model (e.g., d1-600M) without changing the loop.
 """
 
+from .classifier import (
+    IntentClassifier,
+    IntentResult,
+    RegexClassifier,
+)
 from .llm_client import LLMClient, LLMUnavailable, sentences_from_deltas
 from .loop import AgentLoop, AgentOutput
 
 __all__ = [
     "AgentLoop", "AgentOutput", "LLMClient", "LLMUnavailable",
     "sentences_from_deltas",
+    "IntentClassifier", "IntentResult", "RegexClassifier",
 ]
