@@ -83,7 +83,9 @@ export default function App() {
   const [actor, setActor] = useState(() => recall("character.actor") || "");
   // Actor tuning panel: slider overlay on top of the selected preset.
   const [panelCatalog, setPanelCatalog] = useState<PanelCatalog | null>(null);
-  const [showPanel, setShowPanel] = useState(true);
+  /** Which settings panel is open: none / tune (face dials) / head (Head
+   *  Control). A radio group — only one can be visible at a time. */
+  const [activePanel, setActivePanel] = useState<"none" | "tune" | "head">("none");
   const [faceValues, setFaceValues] = useState<Record<string, number>>({});
   const [bsValues, setBsValues] = useState<Record<string, number>>({});
   const [panelDirty, setPanelDirty] = useState(false);
@@ -96,7 +98,6 @@ export default function App() {
   const gazeCfgRef = useRef(gazeCfg);
   const gazeKeyRef = useRef("");
   const [gazeMode, setGazeMode] = useState<GazeMode | null>(null);
-  const [showGaze, setShowGaze] = useState(false);
 
   useEffect(() => {
     const key = `character.gaze:${characterKind}:${glbUrl || ""}`;
@@ -166,7 +167,7 @@ export default function App() {
       const buf = faceBuffer.current;
       hudRef.current?.update(
         t, buf.length, buf.length ? buf[buf.length - 1].tMs : null, w,
-        avatar.bodyPhaseLabel);
+        avatar.bodyPhaseLabel, avatar.headPhaseLabel);
       avatar.update(dt, elapsed);
     });
 
@@ -685,7 +686,7 @@ export default function App() {
         <span className="pill" style={{ background: meta.color }}>{meta.label}</span>
         <span className={`dot ${connected ? "on" : "off"}`} title={connected ? "connected" : "disconnected"} />
         {ttfaMs !== null && <span className="ttfa">TTFA {ttfaMs} ms</span>}
-        <label className="hud-toggle" title="Face debug HUD: playhead + top blendshape weights">
+        <label className="hud-toggle" title="Face debug HUD: playhead + top blendshape weights + head action">
           <input
             type="checkbox"
             checked={showHud}
@@ -693,14 +694,24 @@ export default function App() {
           />
           HUD
         </label>
-        <label className="hud-toggle" title="Actor tuning panel: face-param dials + blendshape multipliers (applies from the next sentence)">
-          <input
-            type="checkbox"
-            checked={showPanel}
-            onChange={(e) => setShowPanel(e.target.checked)}
-          />
-          Tune
-        </label>
+        <div className="panel-group" role="radiogroup" aria-label="Settings panel">
+          {(["none", "tune", "head"] as const).map((p) => (
+            <button
+              key={p}
+              role="radio"
+              aria-checked={activePanel === p}
+              className={`panel-btn ${activePanel === p ? "active" : ""}`}
+              title={p === "none"
+                ? "Close all settings panels"
+                : p === "tune"
+                  ? "Actor tuning panel: face-param dials + blendshape multipliers (applies from the next sentence)"
+                  : "Head control: eye contact + resting head/eye offsets + conversational head motion (speech-driven nods/drift)"}
+              onClick={() => setActivePanel(p)}
+            >
+              {p === "none" ? "None" : p === "tune" ? "Tune" : "Head Control"}
+            </button>
+          ))}
+        </div>
         <button
           className="recenter"
           title="Reset the view to the default head framing (double-click the viewport does the same)"
@@ -708,19 +719,11 @@ export default function App() {
         >
           ⌖ Recenter
         </button>
-        <label className="hud-toggle" title="Head control: eye contact + resting head/eye offsets + conversational head motion (speech-driven nods/drift)">
-          <input
-            type="checkbox"
-            checked={showGaze}
-            onChange={(e) => setShowGaze(e.target.checked)}
-          />
-          Head Control
-        </label>
       </div>
 
       {showHud && <div ref={hudMountRef} className="face-hud-mount" />}
 
-      {showGaze && (
+      {activePanel === "head" && (
         <GazePanel
           cfg={gazeCfg}
           mode={gazeMode}
@@ -745,7 +748,7 @@ export default function App() {
         </div>
       )}
 
-      {showPanel && panelCatalog && (
+      {activePanel === "tune" && panelCatalog && (
         <ActorPanel
           catalog={panelCatalog}
           faceValues={faceValues}
