@@ -438,6 +438,14 @@ export default function App() {
         // flipped the avatar to "idle" while later sentences were still
         // playing — bored gestures fired mid-speech.
         replyAudioDoneRef.current = false;
+        // Safety net (AVA-31 sitting): a sentence arriving means an
+        // utterance is ACTIVE — if the status was wrongly retired to
+        // "idle" (the isActive bug in onEnd/onError), correct it NOW so
+        // the gesture clock stops counting during speech.
+        if (statusRef.current === "idle") {
+          console.info("[status] idle -> thinking (sentence arrived; safety net)");
+          setStatus("thinking");
+        }
         void ensurePlayer().enqueue(b64, durMs);
       },
       onFace: (utt, tMs, w) => {
@@ -459,23 +467,29 @@ export default function App() {
       onEnd: (utt) => {
         if (utt !== uttRef.current) return; // stale utterance (barge-in)
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
-        // Server finished the utterance. Return to idle only when the
-        // audio has fully drained too (every accepted sentence finished,
-        // nothing decoding — isDrained) or never came: the player's
-        // onEnded handles the drain, this is the no-audio path.
+        // Server finished the utterance. Return to idle ONLY when the
+        // player's own accounting says everything is done: every accepted
+        // sentence finished playing AND nothing is decoding (isDrained).
+        // NB: the old !isActive check was WRONG — onBegin's cancel resets
+        // utteranceStartCtx to -1, making isActive false during the first
+        // sentence's decode window. If end arrived then (which it does
+        // right after the last sentence message), the status retired from
+        // "thinking" to "idle" while the sentence was still decoding,
+        // and the character spoke with the status stuck at "idle" —
+        // bored gestures fired mid-speech.
         replyServerDoneRef.current = true;
-        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
-          retireSpeaking("server end; no audio pending");
+        if (!playerRef.current || playerRef.current.isDrained) {
+          retireSpeaking("server end; audio fully drained");
         }
       },
       onError: (m) => {
         setError(m);
-        // No more sentences are coming. If audio is still playing, the
-        // drain retires the status when it finishes; otherwise (and only
-        // from a reply-active status) return to idle now.
+        // No more sentences are coming. Retire only when the player's
+        // accounting says everything is done (same fix as onEnd: the
+        // isActive check was wrong after onBegin's cancel).
         replyServerDoneRef.current = true;
-        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
-          retireSpeaking("error");
+        if (!playerRef.current || playerRef.current.isDrained) {
+          retireSpeaking("error; audio fully drained");
         }
       },
     });
