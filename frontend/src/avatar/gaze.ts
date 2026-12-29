@@ -94,10 +94,18 @@ const wrap180 = (a: number) => ((a + 180) % 360 + 360) % 360 - 180;
 // Tuning (degrees; the "feel" knobs).
 const HEAD_GAIN = 0.35;       // fraction of the gaze error the head takes
 const HEAD_YAW_MAX = 14, HEAD_PITCH_MAX = 10;
-const EYE_YAW_MAX = 28, EYE_PITCH_MAX = 22;
+// Eye clamps tightened (AVA-31 sitting: 28°/22° pushed the iris to the
+// socket extremity on glance-aways and the thinking transition; 20°/16°
+// keeps motion lively but inside a comfortable visual range).
+const EYE_YAW_MAX = 20, EYE_PITCH_MAX = 16;
 const MORPH_RANGE_DEG = 20;   // assumed eyeLook weight-1.0 angle (rig-dependent)
-const THINK_YAW = 34, THINK_PITCH = -12; // look-away while the LLM thinks
+// Thinking look-away reduced (AVA-31 sitting: 34° + a step change made the
+// eyes SLAM to their clamp on the listening→thinking transition — a hard
+// glance to the socket extremity; 24° + the thinkBlend easing below keeps
+// the look-away clear but never extreme).
+const THINK_YAW = 24, THINK_PITCH = -8;
 const HEAD_GAZE_RATE = 4;     // smooth camera correction over ~250 ms; clips move the eyes
+const THINK_RATE = 4;         // ease the thinking look-away in/out (~250 ms)
 
 export type GazeMode = "bones" | "eyesOnly" | "morphs" | "pivot";
 
@@ -112,6 +120,10 @@ export class GazeController {
   private head: THREE.Object3D | null = null;
   private headAutoYaw = 0;
   private headAutoPitch = 0;
+  // Thinking look-away blend (AVA-31 sitting: 0 = not thinking, 1 = fully
+  // looking away — EASED so the eyes never slam to their clamp on the
+  // state transition; they drift away and back naturally).
+  private thinkBlend = 0;
   private fwdL = new THREE.Vector3(0, 0, 1);
   private fwdR = new THREE.Vector3(0, 0, 1);
 
@@ -202,6 +214,10 @@ export class GazeController {
   morphWeight(shape: string): number { return this.morphs[shape] ?? 0; }
 
   update(dt: number, elapsed: number, state: AvatarState): void {
+    // Ease the thinking look-away in/out (AVA-31 sitting: the step change
+    // made the eyes slam to their clamp on listening→thinking).
+    const targetThink = state === "thinking" ? 1 : 0;
+    this.thinkBlend += (targetThink - this.thinkBlend) * (1 - Math.exp(-dt * THINK_RATE));
     this.updateMicroLife(dt, elapsed, state);
     if (this.mode === "bones" || this.mode === "eyesOnly") this.updateBones(dt, state);
     else this.updateFallback(state);
@@ -228,9 +244,12 @@ export class GazeController {
       // small saccade normally; occasional glance-away while speaking
       const glance = state === "speaking" && Math.random() < 0.25;
       if (glance) {
+        // Glance-aways softened (AVA-31 sitting: 10-20° yaw combined with
+        // the camera-error correction routinely hit the 28° clamp — the
+        // iris at the socket extremity; 6-12° stays lively but comfortable).
         const side = Math.random() < 0.5 ? -1 : 1;
-        this.tYaw = side * (10 + Math.random() * 10);
-        this.tPitch = -6 + Math.random() * 8;
+        this.tYaw = side * (6 + Math.random() * 6);
+        this.tPitch = -4 + Math.random() * 5;
         this.sacHold = 0.5 + Math.random() * 0.4;
         this.sacNext = 4 + Math.random() * 5;
       } else {
@@ -247,7 +266,7 @@ export class GazeController {
   }
 
   // ---- bone path --------------------------------------------------------------
-  private updateBones(dt: number, state: AvatarState): void {
+  private updateBones(dt: number, _state: AvatarState): void {
     const auto = this.cfg.auto && !!this.camera;
     const eyeR = this.eyeR!;
     const eyeL = this.eyeL!;
@@ -263,13 +282,18 @@ export class GazeController {
     let curYaw = this.gazeAngles(eyeR, this.fwdR).yaw;
     let curPitch = this.gazeAngles(eyeR, this.fwdR).pitch;
 
-    // Desired gaze angles (camera + state shaping).
+    // Desired gaze angles (camera + state shaping). The thinking look-away
+    // is BLENDED (eased over ~250 ms) so the eyes drift away naturally
+    // instead of slamming to their clamp on the state transition.
     let dYaw = 0; let dPitch = 0;
     if (auto) {
       const toCam = this.camera!.getWorldPosition(this.vCam).sub(pos).normalize();
       dYaw = Math.atan2(toCam.x, toCam.z) * 180 / Math.PI;
       dPitch = Math.asin(clamp(toCam.y, -1, 1)) * 180 / Math.PI;
-      if (state === "thinking") { dYaw = wrap180(dYaw + THINK_YAW); dPitch += THINK_PITCH; }
+      if (this.thinkBlend > 0.01) {
+        dYaw = wrap180(dYaw + THINK_YAW * this.thinkBlend);
+        dPitch += THINK_PITCH * this.thinkBlend;
+      }
     }
 
     // HEAD: manual resting offset + a fraction of the (auto) error.
@@ -336,7 +360,7 @@ export class GazeController {
   }
 
   // ---- morph/pivot fallback (no eye bones) -------------------------------------
-  private updateFallback(state: AvatarState): void {
+  private updateFallback(_state: AvatarState): void {
     const auto = this.cfg.auto && !!this.camera && !!this.anchor;
     this.morphs = {};
     this.pivotYaw = rad(this.cfg.headYaw);
@@ -349,7 +373,10 @@ export class GazeController {
     const toCam = this.camera!.getWorldPosition(this.vCam).sub(pos).normalize();
     let dYaw = Math.atan2(toCam.x, toCam.z) * 180 / Math.PI;
     let dPitch = Math.asin(clamp(toCam.y, -1, 1)) * 180 / Math.PI;
-    if (state === "thinking") { dYaw = wrap180(dYaw + THINK_YAW); dPitch += THINK_PITCH; }
+    if (this.thinkBlend > 0.01) {
+      dYaw = wrap180(dYaw + THINK_YAW * this.thinkBlend);
+      dPitch += THINK_PITCH * this.thinkBlend;
+    }
 
     // Head (pivot) takes its fraction; the eyes take the rest as morphs.
     this.pivotYaw += rad(clamp(HEAD_GAIN * dYaw, -HEAD_YAW_MAX, HEAD_YAW_MAX));
