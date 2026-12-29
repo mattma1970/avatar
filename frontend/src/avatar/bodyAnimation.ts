@@ -550,6 +550,14 @@ export class BodyAnimator {
 
   private startGesture(): void {
     const clip = this.gestureClips[Math.floor(Math.random() * this.gestureClips.length)];
+    // AVA-31 sitting diagnostic: capture the state + elapsed idle time when
+    // a bored gesture fires — combined with the [status] logs, a repro
+    // during speech pinpoints the exact path that left the state "idle".
+    if (this.state === "idle") {
+      console.info(`[body] bored gesture ${clip.name} fired (idle clock ${GESTURE_IDLE_DELAY.toFixed(0)}s)`);
+    } else {
+      console.warn(`[body] bored gesture ${clip.name} fired OUTSIDE idle (state=${this.state}) — status leak upstream`);
+    }
     this.gestureFade = null; // a live gesture owns its action; no stale fade
     const a = this.actionFor(
       clip, false, this.gesturesAdditive ? THREE.AdditiveAnimationBlendMode : undefined);
