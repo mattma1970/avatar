@@ -65,6 +65,11 @@ class Settings:
     # (scripts/face_report.py). Empty = off.
     face_dump_dir: str = os.getenv("FACE_DUMP_DIR", "")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
+    # Opt-in structured JSON trace for agent turns (AVA-24). Emits raw LLM
+    # request/response bodies (including reasoning tokens if the provider
+    # sends them) + tool calls/results to the `app.agent.trace` logger.
+    # Off by default; routine logs never include conversation bodies.
+    agent_trace: bool = _bool("AGENT_TRACE", False)
 
 
 settings = Settings()

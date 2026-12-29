@@ -26,6 +26,7 @@ from .classifier import (
 )
 from .llm_client import LLMClient, ToolCall, sentences_from_deltas
 from .tools import ToolExecution, ToolRegistry
+from .trace import AgentTrace
 
 
 @dataclass(frozen=True)
@@ -59,10 +60,48 @@ class AgentLoop:
         self.max_tool_calls = max(1, min(4, max_tool_calls))
         self.progress_text = progress_text
 
-    async def stream(self, messages: list[dict]) -> AsyncIterator[AgentOutput]:
+    async def stream(self, messages: list[dict],
+                     trace: AgentTrace | None = None) -> AsyncIterator[AgentOutput]:
+        trace = trace or AgentTrace(enabled=False)
+        outputs: list[dict[str, str]] = []
+        error: str | None = None
+        try:
+            async for output in self._stream(messages, trace, outputs):
+                yield output
+        except Exception as exc:
+            error = str(exc)
+            raise
+        finally:
+            answer = " ".join(
+                item["text"] for item in outputs if item["segment"] == "answer")
+            trace.emit("agent_complete", answer=answer, outputs=outputs,
+                       error=error)
+
+    async def _stream(self, messages: list[dict], trace: AgentTrace,
+                      outputs: list[dict[str, str]]) -> AsyncIterator[AgentOutput]:
         working = [dict(message) for message in messages]
         tool_calls_used = 0
         progress_sent = False
+        llm_calls = 0
+
+        def speech(text: str, segment: str = "answer") -> AgentOutput:
+            outputs.append({"segment": segment, "text": text})
+            trace.emit("agent_output", text=text, segment=segment)
+            return AgentOutput(kind="speech", text=text, segment=segment)
+
+        def trace_tool_call(call: ToolCall) -> None:
+            try:
+                parsed = json.loads(call.arguments)
+            except (TypeError, ValueError):
+                parsed = call.arguments
+            trace.emit("tool_call", call_id=call.id, tool=call.name,
+                       arguments=parsed, raw_arguments=call.arguments)
+
+        def trace_tool_result(call: ToolCall, execution: ToolExecution) -> None:
+            trace.emit("tool_result", call_id=call.id, tool=call.name,
+                       outcome="error" if execution.error else "ok",
+                       result=execution.result, error=execution.error,
+                       duration_ms=execution.duration_ms)
 
         # ---- classify: search or direct answer? --------------------------
         user_text = next(
@@ -71,6 +110,13 @@ class AgentLoop:
             "",
         )
         intent = self.classifier.classify(user_text, working)
+        trace.emit("classifier",
+                   intent=intent.intent,
+                   needs_search=intent.needs_search,
+                   search_query=intent.search_query,
+                   suggested_tool=intent.suggested_tool,
+                   prompt_hint=intent.prompt_hint,
+                   confidence=intent.confidence)
 
         if intent.needs_search and intent.search_query:
             # ---- pre-classifier says search: fire immediately ---------
@@ -99,6 +145,7 @@ class AgentLoop:
                     },
                 }],
             })
+            trace_tool_call(call)
             yield AgentOutput(
                 kind="tool_activity",
                 tool_name=call.name,
@@ -109,12 +156,12 @@ class AgentLoop:
                 self.tools.execute(call.name, call.arguments))
             try:
                 progress_sent = True
-                yield AgentOutput(
-                    kind="speech", text=self.progress_text, segment="progress")
+                yield speech(self.progress_text, "progress")
                 execution = await task
             finally:
                 if not task.done():
                     task.cancel()
+            trace_tool_result(call, execution)
             working.append({
                 "role": "tool",
                 "tool_call_id": call.id,
@@ -137,10 +184,8 @@ class AgentLoop:
                     duration_ms=execution.duration_ms)
 
             if execution.error:
-                yield AgentOutput(
-                    kind="speech",
-                    text="I couldn't verify that with web search just now.",
-                    segment="answer")
+                yield speech(
+                    "I couldn't verify that with web search just now.", "answer")
                 return
 
         # ---- model generates the answer (with or without search results) --
@@ -163,25 +208,26 @@ class AgentLoop:
             # if intent.prompt_hint:
             #     working.insert(0, {"role": "system", "content": intent.prompt_hint})
 
+            llm_calls += 1
+            llm_call_id = f"llm-{llm_calls}"
             async def deltas() -> AsyncIterator[str]:
                 nonlocal requested
-                async for event in self.llm.stream_events(working, response_tools):
+                async for event in self.llm.stream_events(
+                        working, response_tools, trace=trace,
+                        call_id=llm_call_id):
                     if event.kind == "text":
                         yield event.text
                     elif event.kind == "tool_calls":
                         requested = event.tool_calls
 
             async for sentence in sentences_from_deltas(deltas()):
-                yield AgentOutput(kind="speech", text=sentence, segment="answer")
+                yield speech(sentence, "answer")
 
             if not requested:
                 return
 
             if response_tools is None:
-                yield AgentOutput(
-                    kind="speech",
-                    text="I couldn't complete that lookup just now.",
-                    segment="answer")
+                yield speech("I couldn't complete that lookup just now.", "answer")
                 return
 
             working.append({
@@ -209,6 +255,7 @@ class AgentLoop:
             for call in executable:
                 query = self._search_query(call.arguments) \
                     if call.name == "web_search" else ""
+                trace_tool_call(call)
                 if call.name == "web_search":
                     yield AgentOutput(
                         kind="tool_activity",
@@ -222,14 +269,12 @@ class AgentLoop:
                 try:
                     if not progress_sent and requested:
                         progress_sent = True
-                        yield AgentOutput(
-                            kind="speech",
-                            text=self.progress_text,
-                            segment="progress")
+                        yield speech(self.progress_text, "progress")
                     execution = await task
                 finally:
                     if not task.done():
                         task.cancel()
+                trace_tool_result(call, execution)
                 working.append({
                     "role": "tool",
                     "tool_call_id": call.id,

@@ -97,6 +97,7 @@ Notes:
 | `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
 | `LLM_SYSTEM_PROMPT` | *(persona)* | system prompt; the default asks for short, plain, spoken-style replies |
 | `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF (Mistral, Qwen, LFM2.5…) |
+| `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; off by default so routine logs never contain conversation bodies |
 | `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
 | `A2F_BRIDGE_PATH` | *(empty)* | path to compiled A2F bridge binary |
 | `SAMPLE_RATE` | `24000` | TTS output sample rate |

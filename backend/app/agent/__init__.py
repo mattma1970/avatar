@@ -20,9 +20,10 @@ from .classifier import (
 )
 from .llm_client import LLMClient, LLMUnavailable, sentences_from_deltas
 from .loop import AgentLoop, AgentOutput
+from .trace import AgentTrace
 
 __all__ = [
-    "AgentLoop", "AgentOutput", "LLMClient", "LLMUnavailable",
+    "AgentLoop", "AgentOutput", "AgentTrace", "LLMClient", "LLMUnavailable",
     "sentences_from_deltas",
     "IntentClassifier", "IntentResult", "RegexClassifier",
 ]

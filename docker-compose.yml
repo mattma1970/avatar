@@ -28,6 +28,8 @@ services:
       SAMPLE_RATE: "24000"
       FACE_FPS: "30"
       FALLBACK_ON_ERROR: "1"
+      # Opt-in structured JSON trace of agent turns (AVA-24): 1 = on.
+      AGENT_TRACE: ${AGENT_TRACE:-0}
       # Debug: per-utterance face dumps for the lip-sync quality comparison
       # (offline report: backend/scripts/face_report.py). On by default; the
       # dump files land in ./dumps on the host.

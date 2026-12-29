@@ -35,7 +35,8 @@ class FakeLLM:
         self.responses = list(responses)
         self.calls = []
 
-    async def stream_events(self, messages, tools=None):
+    async def stream_events(self, messages, tools=None,
+                            trace=None, call_id=""):
         self.calls.append({"messages": list(messages), "tools": tools})
         events = self.responses.pop(0)
         for event in events:

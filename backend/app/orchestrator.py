@@ -26,7 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from . import protocol as P
-from .agent import AgentLoop, LLMClient, LLMUnavailable
+from .agent import AgentLoop, AgentTrace, LLMClient, LLMUnavailable
 from .agent.prompts import build_system_messages
 from .agent.tools import FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
@@ -181,6 +181,9 @@ class WsSession:
                 "chat is disabled: LLM_BASE_URL is not configured"))
             return
 
+        trace = AgentTrace(utt_id)
+        trace.emit("turn_start", kind="chat", user_text=user_text,
+                   voice=voice, history_messages=len(self._history))
         self._history.append({"role": "user", "content": user_text})
         persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
         system_messages = build_system_messages(
@@ -199,7 +202,7 @@ class WsSession:
             nonlocal turn_search
             try:
                 assert self.agent is not None
-                async for output in self.agent.stream(messages):
+                async for output in self.agent.stream(messages, trace=trace):
                     if output.kind == "tool_activity":
                         if (output.activity_status == "complete"
                                 and output.results):
@@ -232,7 +235,7 @@ class WsSession:
 
         try:
             await self._run_utterance(utt_id, source(),
-                                      f"chat: {user_text}", voice)
+                                      f"chat: {user_text}", voice, trace=trace)
         finally:
             if spoken:
                 self._history.append(
@@ -247,6 +250,10 @@ class WsSession:
                     self._history.pop()
             # Keep the prompt bounded even on very long sessions.
             self._history = self._history[-settings.llm_history_messages * 2:]
+            trace.emit("turn_end",
+                       answer=" ".join(spoken),
+                       spoken=list(spoken),
+                       searched=turn_search is not None)
 
     @staticmethod
     def _format_search_context(search: dict) -> str:
@@ -269,7 +276,8 @@ class WsSession:
 
     async def _run_utterance(self, utt_id: str,
                              sentences: AsyncIterator[str | tuple[str, str]],
-                             dump_text: str, voice: str | None) -> None:
+                             dump_text: str, voice: str | None,
+                             trace: AgentTrace | None = None) -> None:
         """Core utterance loop: pull sentences from an async source (a fixed
         list for `speak`, the LLM stream for `chat`) and run each through
         TTS -> audio + face relay, exactly as before. Cancel is checked
@@ -287,6 +295,8 @@ class WsSession:
             async for item in sentences:
                 if self._cancel.is_set():
                     log.info("utterance %s cancelled after %d sentence(s)", utt_id, i)
+                    if trace is not None:
+                        trace.emit("turn_cancelled", sentences_spoken=i)
                     return
 
                 if isinstance(item, tuple):
@@ -309,6 +319,9 @@ class WsSession:
                 i += 1
 
             if count == 0:
+                if trace is not None:
+                    trace.emit("turn_error",
+                               error="nothing to speak (empty source)")
                 await self.ws.send_json(P.error_msg(
                     "nothing to speak (empty source)"))
                 return
@@ -316,6 +329,8 @@ class WsSession:
             await self.ws.send_json(P.end_msg(utt_id))
         except Exception as exc:  # TTS/LLM failure etc.
             log.exception("utterance %s failed", utt_id)
+            if trace is not None:
+                trace.emit("turn_error", error=str(exc))
             await self.ws.send_json(P.error_msg(f"synthesis failed: {exc}"))
             await self.ws.send_json(P.end_msg(utt_id))
         finally:
