@@ -113,7 +113,14 @@ export class UtterancePlayer {
         void this.chain.then(() => {
           if (g !== this.gen) return;
           if (this.pending === 0 && this.enqueued === this.ended
-              && !this.cancelled) cb();
+              && !this.cancelled) {
+            // True drain: re-arm the first-play latch so the NEXT utterance
+            // reports "speaking" again (it previously stayed latched after
+            // natural completion — text-only exchanges never left
+            // "thinking").
+            this.firstPlayFired = false;
+            cb();
+          }
         });
       }
     };

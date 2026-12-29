@@ -378,6 +378,17 @@ export default function App() {
   }, [actor, faceValues, bsValues, panelDirty, panelCatalog]);
 
   // ---- websocket (mount once) ----
+  // A reply is OVER: return to idle ONLY from a reply-active status. Never
+  // clobber a pending request's "thinking" or an active mic-hold
+  // "listening" — a stale drain flipping "idle" mid-wait let the
+  // bored-gesture clock run around speech (AVA-31 sitting).
+  const retireSpeaking = (why: string) => {
+    if (statusRef.current === "speaking" || statusRef.current === "thinking") {
+      console.info(`[status] ${statusRef.current} -> idle (${why})`);
+      setStatus("idle");
+    }
+  };
+
   useEffect(() => {
     const ensurePlayer = () => {
       if (!playerRef.current) {
@@ -392,7 +403,7 @@ export default function App() {
           // stays "speaking" (AVA-29 review: bored gestures must not fire
           // mid-reply).
           replyAudioDoneRef.current = true;
-          if (replyServerDoneRef.current) setStatus("idle");
+          if (replyServerDoneRef.current) retireSpeaking("audio drained + server done");
         };
         playerRef.current = p;
       }
@@ -407,6 +418,12 @@ export default function App() {
         faceBuffer.current = [];
         replyAudioDoneRef.current = false;
         replyServerDoneRef.current = false;
+        // The server's authoritative "utterance started": re-assert
+        // "thinking" so a stale drain from the previous reply cannot leave
+        // the status at "idle" through this request's wait (the window
+        // between a queued send and its dispatch). Never clobbers an
+        // active mic-hold.
+        if (statusRef.current !== "listening") setStatus("thinking");
         // Barge-in: a new utterance supersedes whatever is still playing.
         // Without this, the old audio clock keeps running and the new
         // utterance's frames (tMs from 0) get sampled against a stale,
@@ -429,6 +446,7 @@ export default function App() {
       },
       onState: (s) => { if (s === "thinking") setStatus("thinking"); },
       onAgentText: (utt, text) => {
+        if (utt !== uttRef.current) return; // stale utterance (barge-in)
         // Group consecutive sentences of one reply into one bubble.
         setTranscript((t) => {
           const last = t[t.length - 1];
@@ -446,12 +464,19 @@ export default function App() {
         // nothing decoding — isDrained) or never came: the player's
         // onEnded handles the drain, this is the no-audio path.
         replyServerDoneRef.current = true;
-        if (!playerRef.current?.isActive || playerRef.current?.isDrained) setStatus("idle");
+        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
+          retireSpeaking("server end; no audio pending");
+        }
       },
       onError: (m) => {
-        replyAudioDoneRef.current = true;
+        setError(m);
+        // No more sentences are coming. If audio is still playing, the
+        // drain retires the status when it finishes; otherwise (and only
+        // from a reply-active status) return to idle now.
         replyServerDoneRef.current = true;
-        setError(m); setStatus("idle");
+        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
+          retireSpeaking("error");
+        }
       },
     });
     socketRef.current = socket;
@@ -473,7 +498,7 @@ export default function App() {
     // a queue drain between sentences is a GAP, not the utterance's end.
     player.onEnded = () => {
       replyAudioDoneRef.current = true;
-      if (replyServerDoneRef.current) setStatus("idle");
+      if (replyServerDoneRef.current) retireSpeaking("audio drained + server done");
     };
     sendTimeRef.current = performance.now();
     setTtfaMs(null);
@@ -622,6 +647,13 @@ export default function App() {
     socketRef.current?.sendCancel();
     playerRef.current?.cancel();
     faceBuffer.current = [];
+    // Detach the utterance id: the server checks cancel BETWEEN sentences,
+    // so one already in flight can still arrive — dropping it here (and
+    // every other stale message for that utterance) keeps it from playing
+    // over the mic hold. Nothing is pending anymore.
+    uttRef.current = null;
+    replyAudioDoneRef.current = true;
+    replyServerDoneRef.current = true;
     setStatus("idle");
   };
 

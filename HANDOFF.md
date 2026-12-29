@@ -49,9 +49,20 @@ graph (pauses ≥ 0.3 s settle; the nod gap GROWS with recent density +
 a 6/12 s cap, so constant emphasis never bobs); while listening,
 affirmation nods (2–4°) on interim STT results, throttled ≥ 2 s. The
 pitch axis belongs to nods only (drift = turns/tilts), so nothing
-stacks past the 8° absolute cap. Settings (on/off + 0–2x gain) ride
-GazeConfig — per-character localStorage, GazePanel. Gate:
-.smoke/conversational_head_smoke.mjs (21 checks).
+stacks past the 8° absolute cap. Settings (on/off, 0–2x gain, nod max
+angle, dip/recovery times, min nod gap) ride GazeConfig — per-character
+localStorage, GazePanel; the nod pulse is EASED (smoothstep). Gate:
+.smoke/conversational_head_smoke.mjs. Same sitting: the utterance
+lifecycle was HARDENED — idle retirements only from speaking/thinking
+(never clobber a pending request's thinking or a mic hold), onBegin
+re-asserts thinking (a stale drain could leave idle through the next
+request's wait), barge-in detaches the utterance id (the server checks
+cancel BETWEEN sentences — one in flight could still play over the
+hold), the player's first-play latch re-arms on true drain, and a bored
+gesture still fading when activity starts is compressed to the 0.25 s
+snap (its 1.2 s natural fade used to bleed into a reply's first
+sentence — the "gesture plays while speaking" report). Status
+transitions log as [status] ... for sittings.
 Session 2 delivered, in order: RPM character support (multi-morph-mesh
 driving + head framing, Matt + AfroMale), Kokoro voice selector (28 packs),
 A2F expressiveness (actor presets + tuning panel + saved custom actors),
