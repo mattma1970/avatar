@@ -115,6 +115,14 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechNodGap.toFixed(1)}s</span>
       </label>
+      <label className="gaze-row" title="How much louder than the recent average a moment must be to nod, in standard deviations — lower = more sensitive (more nods), higher = fewer.">
+        <span>Nod trigger</span>
+        <input
+          type="range" min={1.2} max={5} step={0.1} value={cfg.speechNodTrigger}
+          onChange={(e) => set({ speechNodTrigger: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodTrigger.toFixed(1)}σ</span>
+      </label>
       <div className="gaze-note">
         {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}
       </div>
