@@ -321,6 +321,9 @@ export class ARKitGLBAvatar implements AvatarRenderer {
   /** HUD: the named body-animation phase. */
   get bodyPhaseLabel(): string { return this.body?.phaseLabel ?? "no-body"; }
 
+  /** HUD: the conversational head layer's current action (AVA-31). */
+  get headPhaseLabel(): string { return this.speechHead?.headLabel ?? "—"; }
+
   dispose(): void {
     this.body?.dispose();
     this.object3D.traverse((obj) => {

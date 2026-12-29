@@ -64,6 +64,9 @@ export interface AvatarRenderer {
   /** HUD diagnostic: the named body-animation phase (e.g. "gesture:ArmStretch",
    *  "settle:ArmStretch→Still"). Present on body-animated characters. */
   readonly bodyPhaseLabel?: string;
+  /** HUD diagnostic: the conversational head layer's current action
+   *  (AVA-31). Present on characters with the head layer. */
+  readonly headPhaseLabel?: string;
 }
 
 /** Ensure a weight vector has the right length, padding/truncating safely. */
