@@ -133,6 +133,11 @@ export default function App() {
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
+  // Web search activity indicator (AVA-23): shows when the avatar is
+  // searching, and confirms when results are found.
+  const [searchActivity, setSearchActivity] = useState<
+    { query: string; status: "searching" | "complete"; count?: number } | null
+  >(null);
   const recogRef = useRef<SpeechRecognitionLike | null>(null);
   // Hold-to-capture push-to-talk: while the button is held we only
   // ACCUMULATE transcript; the chat message is sent once, on release, so
@@ -454,6 +459,20 @@ export default function App() {
         faceBuffer.current.push({ tMs, weights: w });
       },
       onState: (s) => { if (s === "thinking") setStatus("thinking"); },
+      onSearch: (status, query, results) => {
+        // Show the search activity in the chat — the user needs to know
+        // the avatar is looking something up (AVA-23).
+        if (status === "searching") {
+          setSearchActivity({ query, status });
+        } else if (status === "complete") {
+          setSearchActivity({ query, status, count: results.length });
+          // Clear after a beat so the "found N results" confirmation
+          // is visible but doesn't linger
+          window.setTimeout(() => setSearchActivity(null), 3000);
+        } else {
+          setSearchActivity(null);
+        }
+      },
       onAgentText: (utt, text) => {
         if (utt !== uttRef.current) return; // stale utterance (barge-in)
         // Group consecutive sentences of one reply into one bubble.
@@ -740,6 +759,26 @@ export default function App() {
               {e.text}
             </div>
           ))}
+          {searchActivity && (
+            <div className="t-entry search-activity">
+              {searchActivity.status === "searching" ? (
+                <>
+                  <span className="search-icon" aria-hidden>🔍</span>
+                  <span className="search-text">
+                    Searching the web for <em>{searchActivity.query.slice(0, 60)}</em>…
+                  </span>
+                  <span className="search-spinner" aria-label="searching" />
+                </>
+              ) : (
+                <>
+                  <span className="search-icon" aria-hidden>✓</span>
+                  <span className="search-text">
+                    Found {searchActivity.count ?? 0} result{searchActivity.count === 1 ? "" : "s"}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
           {interim && (
             <div className="t-entry user interim">
               <span className="t-who">You</span>{interim}…
