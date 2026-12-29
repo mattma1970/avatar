@@ -342,11 +342,7 @@
       "text": "Summarize that",
       "history": [
         { "role": "user", "content": "What is the capital of France?" },
-        {
-          "role": "tool",
-          "tool_call_id": "call_1",
-          "content": "{\"results\":[{\"title\":\"Paris\",\"url\":\"https://example.test\",\"snippet\":\"Paris is the capital of France.\"}]}"
-        }
+        { "role": "assistant", "content": "Paris is the capital of France." }
       ],
       "expect": { "intent": "meta_conversation", "needs_search": false }
     },
@@ -356,11 +352,117 @@
       "text": "What about the second one?",
       "history": [
         { "role": "user", "content": "What is the capital of France?" },
-        {
-          "role": "tool",
-          "tool_call_id": "call_1",
-          "content": "{\"results\":[{\"title\":\"Paris\",\"url\":\"https://example.test\",\"snippet\":\"Paris is the capital of France.\"}]}"
-        }
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_what_else_did_you_find",
+      "category": "meta_conversation",
+      "text": "What else did you find?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_what_else_do_you_know",
+      "category": "meta_conversation",
+      "text": "What else do you know about it?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_why_is_that",
+      "category": "meta_conversation",
+      "text": "Why is that?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_bare_why",
+      "category": "meta_conversation",
+      "text": "Why?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_where_did_you_get_that",
+      "category": "meta_conversation",
+      "text": "Where did you get that information?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_sources",
+      "category": "meta_conversation",
+      "text": "What are your sources?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_what_does_that_mean",
+      "category": "meta_conversation",
+      "text": "What does that mean?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_more_details",
+      "category": "meta_conversation",
+      "text": "Give me more details",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_second_result",
+      "category": "meta_conversation",
+      "text": "Tell me about the second result",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_first_one",
+      "category": "meta_conversation",
+      "text": "What about the first one?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": { "intent": "meta_conversation", "needs_search": false }
+    },
+    {
+      "id": "followup_in_simple_terms",
+      "category": "meta_conversation",
+      "text": "Explain that in simple terms",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
       ],
       "expect": { "intent": "meta_conversation", "needs_search": false }
     },
@@ -370,17 +472,38 @@
       "text": "What is the population of Paris?",
       "history": [
         { "role": "user", "content": "What is the capital of France?" },
-        {
-          "role": "tool",
-          "tool_call_id": "call_1",
-          "content": "{\"results\":[{\"title\":\"Paris\",\"url\":\"https://example.test\",\"snippet\":\"Paris is the capital of France.\"}]}"
-        }
+        { "role": "assistant", "content": "Paris is the capital of France." }
       ],
       "expect": {
         "intent": "factual",
         "needs_search": true,
         "suggested_tool": "web_search",
         "search_query_contains": ["population", "paris"]
+      }
+    },
+    {
+      "id": "boundary_followup_why_sky_blue_still_searches",
+      "category": "boundary",
+      "text": "Why is the sky blue?",
+      "history": [
+        { "role": "user", "content": "What is the capital of France?" },
+        { "role": "assistant", "content": "Paris is the capital of France." }
+      ],
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["sky", "blue"]
+      }
+    },
+    {
+      "id": "boundary_bare_why_first_turn_searches",
+      "category": "boundary",
+      "text": "Why?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search"
       }
     },
 

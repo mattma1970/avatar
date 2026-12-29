@@ -215,7 +215,7 @@ class RegexClassifier(IntentClassifier):
             r"say\s+more|elaborate|go\s+on|continue|"
             r"summarize|key\s+points|"
             r"what\s+were\s+the\s+(?:main|key|top)|"
-            r"what\s+about\s+the\s+(?:second|third|next|other|last)|"
+            r"what\s+about\s+the\s+(?:first|second|third|next|other|last)|"
             r"can\s+you\s+explain\s+that)\b",
         ),
         (
@@ -266,6 +266,43 @@ class RegexClassifier(IntentClassifier):
         re.IGNORECASE,
     )
 
+    # Conversational follow-ups referring to the previous answer / search
+    # results. Only applied when the conversation already contains an
+    # assistant answer, so "Why?" on turn one still can't bypass the
+    # factual-search default. The model answers these from conversation
+    # context (the orchestrator carries compact reference notes for the
+    # most recent search) instead of forcing a redundant search.
+    _FOLLOWUP_RULES: list[str] = [
+        r"\b(?:what\s+else\s+(?:did\s+(?:you|the\s+search)\s+find|"
+        r"can\s+you\s+tell\s+me|do\s+you\s+know)|what\s+else\s*[?.!]*$)",
+        r"\b(?:why\s+is\s+that|why\s+not|how\s+so|how\s+come|"
+        r"what\s+does\s+(?:that|this|it)\s+mean|what\s+do\s+you\s+mean|"
+        r"how\s+do\s+you\s+know|how\s+did\s+you\s+(?:find|know)|"
+        r"are\s+you\s+sure|is\s+that\s+(?:true|right|correct))",
+        r"\b(?:where\s+did\s+you\s+(?:get|find)\s+(?:that|this|it)|"
+        r"what(?:'s|\s+is|\s+are)\s+(?:your\s+sources?|the\s+sources?)|"
+        r"can\s+you\s+cite|cite\s+(?:your\s+)?sources?)\b",
+        r"\b(?:what\s+about\s+the\s+(?:first|second|third|next|other|last)\s+"
+        r"(?:one|result|option|item)|"
+        r"(?:tell|show)\s+me\s+(?:about\s+)?the\s+"
+        r"(?:first|second|third|next|other|last)\s+(?:one|result|option|item)|"
+        r"what\s+was\s+the\s+(?:first|second|third|next|other|last)\s+"
+        r"(?:one|result|option|item))\b",
+        r"\b(?:tell\s+me\s+about\s+(?:that|this|it)|"
+        r"more\s+details?|give\s+me\s+(?:more\s+)?details?|"
+        r"explain\s+more|explain\s+(?:that|it|this)\s+"
+        r"(?:more|further|simply|in\s+simple\s+terms)|"
+        r"go\s+deeper|in\s+simple\s+terms|in\s+plain\s+english|"
+        r"rephrase|say\s+(?:it|that)\s+differently|"
+        r"what(?:'s|\s+is)\s+the\s+takeaway|"
+        r"can\s+you\s+give\s+(?:me\s+)?an?\s+example|for\s+example)\b",
+        r"^(?:why|really|are\s+you\s+sure|even\s+so)\s*[?.!]*$",
+    ]
+    _FOLLOWUP_COMPILED = [
+        re.compile(pattern, re.IGNORECASE)
+        for pattern in _FOLLOWUP_RULES
+    ]
+
     def classify(self, text: str, messages: list[dict]) -> IntentResult:
         t = text.strip()
         if not t:
@@ -290,26 +327,29 @@ class RegexClassifier(IntentClassifier):
                 suggested_tool="web_search",
             )
 
-        # 2. Follow-up on prior search results: if the conversation has
-        # tool results and the message is meta ("summarize", "more",
-        # "what about the second one"), let the model synthesize from
-        # context — don't re-search.
-        has_tool_results = any(
-            m.get("role") == "tool" for m in messages)
-        if has_tool_results:
-            for name, regex in self._EXEMPT_COMPILED:
-                if name in (INTENT_META, INTENT_OPINION,
-                            INTENT_SMALL_TALK) and regex.search(t):
+        # 3. Follow-up questions about the prior answer / search results
+        # ("what else did you find?", "why is that?", "where did you get
+        # that?"). Only when there is a prior assistant answer in the
+        # conversation — conversation-aware meta-conversation exemption.
+        has_prior_answer = any(
+            m.get("role") == "assistant"
+            and isinstance(m.get("content"), str)
+            and m.get("content").strip()
+            for m in messages
+        )
+        if has_prior_answer:
+            for regex in self._FOLLOWUP_COMPILED:
+                if regex.search(t):
                     return IntentResult(
                         intent=INTENT_META, needs_search=False)
 
-        # 3. Exempt categories (the six no-search categories)
+        # 4. Exempt categories (the six no-search categories)
         for name, regex in self._EXEMPT_COMPILED:
             if regex.search(t):
                 return IntentResult(
                     intent=name, needs_search=False)
 
-        # 4. Everything else is a factual question → search
+        # 5. Everything else is a factual question → search
         query = self._clean_search_query(t)
         return IntentResult(
             intent=INTENT_FACTUAL,
