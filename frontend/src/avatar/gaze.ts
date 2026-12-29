@@ -66,12 +66,19 @@ export interface GazeConfig {
    *  the rolling average a loudness moment must be to nod (default 2.2;
    *  lower = more nods, higher = fewer). */
   speechNodTrigger: number;
+  /** AVA-31: the action mix — raw shares of NOD / ROTATE / LEAN for
+   *  emphasis and affirmation actions (any non-negative numbers,
+   *  normalized to 100% at use; defaults 70 / 15 / 15). */
+  speechMixNod: number;
+  speechMixRotate: number;
+  speechMixLean: number;
 }
 
 export const DEFAULT_GAZE: GazeConfig = {
   auto: true, headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0,
   speechHead: true, speechGain: 1, speechNodDip: 0.16, speechNodRecover: 0.4,
   speechNodMax: 5, speechNodGap: 0.4, speechNodTrigger: 2.2,
+  speechMixNod: 70, speechMixRotate: 15, speechMixLean: 15,
 };
 
 /** ARKit gaze morphs (the fallback path — e.g. arkit52.glb has no bones). */
