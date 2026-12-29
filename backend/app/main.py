@@ -7,6 +7,7 @@ import logging
 from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 
+from .agent.trace import configure_trace_logging
 from .arkit import ARKIT_SHAPES
 from .config import settings
 from .facesource import get_face_source
@@ -18,6 +19,7 @@ from .facesource.a2f_styles import (BS_CONTROLS, FACE_CONTROLS,
                                     load_custom_styles, save_custom_style)
 
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
+configure_trace_logging()
 
 app = FastAPI(title="Avatar Spike Backend", version="0.1.0")
 

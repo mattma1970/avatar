@@ -48,8 +48,14 @@ class Settings:
         "Be warm, direct and a little playful."))
     llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "256"))
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.7"))
+    # Tool-aware turns use deterministic sampling so current-fact requests
+    # reliably choose a tool when instructed, without changing plain callers.
+    llm_tool_temperature: float = float(os.getenv("LLM_TOOL_TEMPERATURE", "0"))
     # Conversation history kept per session (bounding keeps prompts small).
     llm_history_messages: int = int(os.getenv("LLM_HISTORY_MESSAGES", "16"))
+    # Firecrawl Search is disabled when no key is configured; never log it.
+    firecrawl_api_key: str = os.getenv("FIRECRAWL_API_KEY", "")
+    firecrawl_timeout_s: float = float(os.getenv("FIRECRAWL_TIMEOUT_S", "12"))
     sample_rate: int = int(os.getenv("SAMPLE_RATE", "24000"))
     face_fps: int = int(os.getenv("FACE_FPS", "30"))
     # If the configured face source fails, fall back to the rule-based source
@@ -59,6 +65,18 @@ class Settings:
     # (scripts/face_report.py). Empty = off.
     face_dump_dir: str = os.getenv("FACE_DUMP_DIR", "")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
+    # Opt-in structured JSON trace for agent turns (AVA-24). Emits raw LLM
+    # request/response bodies (including reasoning tokens if the provider
+    # sends them) + tool calls/results to the `app.agent.trace` logger.
+    # Off by default; routine logs never include conversation bodies.
+    agent_trace: bool = _bool("AGENT_TRACE", False)
+    # JSONL destination for trace events when AGENT_TRACE=1. Compose mounts
+    # host ./logs at /logs. `{timestamp}` is replaced at startup with a UTC
+    # stamp (YYYYMMDD-HHMMSS), so each backend run gets its own file instead
+    # of appending to/overwriting previous traces.
+    agent_trace_file: str = (
+        os.getenv("AGENT_TRACE_FILE", "").strip()
+        or "/logs/agent-trace-{timestamp}.jsonl")
 
 
 settings = Settings()

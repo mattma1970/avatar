@@ -21,6 +21,13 @@ dumps/*
 !dumps/README.md
 !dumps/*baseline*.json
 
+# Agent trace logs (AGENT_TRACE=1 writes JSONL here; never commit content).
+logs/*
+!logs/.gitkeep
+
 # OS / editor cruft
 .DS_Store
 *.log
+
+# Secrets — NEVER commit (API keys, model pins, per-host config)
+.env

@@ -27,6 +27,29 @@ interface SavedPanel { actor: string; face: Record<string, number>; bs: Record<s
 /** fetchStyles result: styles guaranteed present. */
 type LoadedStyles = { default: string; styles: ActorStyle[]; controls?: PanelCatalog };
 
+interface SearchResult { title: string; url: string; snippet: string; }
+// One chronological chat timeline: user/assistant messages and web-search
+// entries interleaved in the order they happened. A search starts as the
+// transient "searching…" indicator and is updated in place to the permanent
+// collapsed result entry, so it stays at its turn's position as later turns
+// append below it.
+type TranscriptEntry =
+  | { role: "user" | "assistant"; utt?: string; text: string }
+  | {
+      role: "search";
+      id: string;
+      query: string;
+      results: SearchResult[];
+      expanded: boolean;
+      status: "searching" | "complete";
+    };
+
+/** Drop in-flight search spinners (cancelled turn / new barge-in turn). */
+const withoutSearching = (t: TranscriptEntry[]): TranscriptEntry[] =>
+  t.some((e) => e.role === "search" && e.status === "searching")
+    ? t.filter((e) => !(e.role === "search" && e.status === "searching"))
+    : t;
+
 // ---- Web Speech API (push-to-talk) ----------------------------------------
 // Minimal structural type: we only set well-known fields. Chrome/Edge only;
 // the mic button is hidden when the API is absent.
@@ -127,9 +150,7 @@ export default function App() {
   // running transcript, and push-to-talk state.
   const [mode, setMode] = useState<"chat" | "say">(
     () => (recall("composer.mode") === "say" ? "say" : "chat"));
-  const [transcript, setTranscript] = useState<
-    Array<{ role: "user" | "assistant"; utt?: string; text: string }>
-  >([]);
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
@@ -433,19 +454,28 @@ export default function App() {
       },
       onSentence: (utt, _i, durMs, b64) => {
         if (utt !== uttRef.current) return; // stale utterance
-        // AVA-31 review fix: an enqueued sentence means audio is pending
+        // AVA-23 review fix: an enqueued sentence means audio is pending
         // AGAIN. Without re-arming here, a between-sentences queue drain
         // left replyAudioDoneRef stale-true, and the server's onEnd then
         // flipped the avatar to "idle" while later sentences were still
         // playing — bored gestures fired mid-speech.
         replyAudioDoneRef.current = false;
-        // Safety net (AVA-31 sitting): a sentence arriving means an
-        // utterance is ACTIVE — if the status was wrongly retired to
-        // "idle" (the isActive bug in onEnd/onError), correct it NOW so
-        // the gesture clock stops counting during speech.
+        // Transition from "thinking" to "speaking" the moment a sentence
+        // arrives — don't wait for the player's onFirstPlay (its latch is
+        // unreliable across the search-then-answer gap: the progress
+        // message drains, re-arms the latch, and the answer's first play
+        // fires a redundant no-op while the status never left "thinking"
+        // in the push-to-talk path — AVA-23 sitting: eyes stayed in
+        // thinking look-away during the entire spoken answer).
+        if (statusRef.current === "thinking") {
+          console.info("[status] thinking -> speaking (sentence arriving)");
+          setStatus("speaking");
+        }
+        // Safety net: if the status was wrongly retired to "idle", correct
+        // it so the gesture clock stops counting during speech.
         if (statusRef.current === "idle") {
-          console.info("[status] idle -> thinking (sentence arrived; safety net)");
-          setStatus("thinking");
+          console.info("[status] idle -> speaking (sentence arrived; safety net)");
+          setStatus("speaking");
         }
         void ensurePlayer().enqueue(b64, durMs);
       },
@@ -453,7 +483,73 @@ export default function App() {
         if (utt !== uttRef.current) return; // stale utterance
         faceBuffer.current.push({ tMs, weights: w });
       },
-      onState: (s) => { if (s === "thinking") setStatus("thinking"); },
+      onState: (s) => {
+        if (s === "thinking") setStatus("thinking");
+        // The server sends "speaking" after all sentences are sent —
+        // catch it as a safety net if onFirstPlay/onSentence didn't
+        // transition the status (AVA-23: the eyes stayed in thinking
+        // look-away during the entire spoken answer).
+        if (s === "speaking" && statusRef.current === "thinking") {
+          setStatus("speaking");
+        }
+      },
+      onSearch: (utt, callId, status, query, results) => {
+        if (utt && utt !== uttRef.current) return; // stale utterance (barge-in)
+        const id = callId || `search-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        if (status === "searching") {
+          // Append the transient indicator at its chronological place in
+          // the timeline — right after the user's question for this turn.
+          setTranscript((t) => {
+            if (callId && t.some((e) => e.role === "search" && e.id === id)) return t;
+            return [...t, {
+              role: "search", id, query, results: [], expanded: false,
+              status: "searching",
+            }];
+          });
+        } else if (status === "complete") {
+          // Convert the indicator IN PLACE to the permanent collapsed
+          // result entry so it stays at this turn's position.
+          setTranscript((t) => {
+            let idx = callId
+              ? t.findIndex((e) => e.role === "search" && e.id === id)
+              : -1;
+            if (idx < 0) {
+              for (let i = t.length - 1; i >= 0; i--) {
+                const e = t[i];
+                if (e.role === "search" && e.status === "searching") {
+                  idx = i;
+                  break;
+                }
+              }
+            }
+            if (idx < 0) {
+              return [...t, {
+                role: "search", id, query, results, expanded: false,
+                status: "complete",
+              }];
+            }
+            return t.map((e, i) => i === idx && e.role === "search"
+              ? { ...e, query: query || e.query, results, status: "complete" }
+              : e);
+          });
+        } else {
+          // Search failed: remove only the transient spinner (the assistant
+          // follows with the failure notice).
+          setTranscript((t) => {
+            if (callId) {
+              return t.filter((e) =>
+                !(e.role === "search" && e.id === id && e.status === "searching"));
+            }
+            for (let i = t.length - 1; i >= 0; i--) {
+              const e = t[i];
+              if (e.role === "search" && e.status === "searching") {
+                return [...t.slice(0, i), ...t.slice(i + 1)];
+              }
+            }
+            return t;
+          });
+        }
+      },
       onAgentText: (utt, text) => {
         if (utt !== uttRef.current) return; // stale utterance (barge-in)
         // Group consecutive sentences of one reply into one bubble.
@@ -529,10 +625,14 @@ export default function App() {
       bsMultipliers: panelDirty ? bsValues : undefined,
     };
     if (mode === "chat") {
-      socketRef.current.sendChat(trimmed, opts);
-      setTranscript((t) => [...t, { role: "user", text: trimmed }]);
+      uttRef.current = socketRef.current.sendChat(trimmed, opts);
+      setTranscript((t) => [
+        ...withoutSearching(t),
+        { role: "user", text: trimmed },
+      ]);
     } else {
-      socketRef.current.sendSpeak(trimmed, opts);
+      uttRef.current = socketRef.current.sendSpeak(trimmed, opts);
+      setTranscript(withoutSearching);
     }
     setText("");
   };
@@ -564,18 +664,21 @@ export default function App() {
       setStatus("idle");
       return;
     }
-    setTranscript((t) => [...t, { role: "user", text: said }]);
+    setTranscript((t) => [
+      ...withoutSearching(t),
+      { role: "user", text: said },
+    ]);
     // New reply: neither side is done (onBegin re-arms these too).
     replyAudioDoneRef.current = false;
     replyServerDoneRef.current = false;
     setStatus("thinking");
     sendTimeRef.current = performance.now();
-    socketRef.current?.sendChat(said, {
+    uttRef.current = socketRef.current?.sendChat(said, {
       voice: voice || undefined,
       style: actor || undefined,
       faceParams: panelDirty ? faceValues : undefined,
       bsMultipliers: panelDirty ? bsValues : undefined,
-    });
+    }) ?? null;
   };
 
   const makeRecognition = (): SpeechRecognitionLike => {
@@ -669,6 +772,7 @@ export default function App() {
     uttRef.current = null;
     replyAudioDoneRef.current = true;
     replyServerDoneRef.current = true;
+    setTranscript(withoutSearching);
     setStatus("idle");
   };
 
@@ -734,12 +838,77 @@ export default function App() {
 
       {(transcript.length > 0 || interim) && (
         <div className="transcript" ref={transcriptRef}>
-          {transcript.map((e, i) => (
-            <div key={i} className={`t-entry ${e.role}`}>
-              <span className="t-who">{e.role === "user" ? "You" : "Avatar"}</span>
-              {e.text}
-            </div>
-          ))}
+          {transcript.map((e, i) => {
+            if (e.role === "search") {
+              if (e.status === "searching") {
+                return (
+                  <div key={`search-${e.id}`} className="t-entry search-activity">
+                    <span className="search-icon" aria-hidden>🔍</span>
+                    <span className="search-text">
+                      Searching the web for <em>{e.query.slice(0, 60)}</em>…
+                    </span>
+                    <span className="search-spinner" aria-label="searching" />
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={`search-${e.id}`}
+                  className={`t-entry search-result ${e.expanded ? "expanded" : ""}`}
+                  onClick={() => setTranscript((prev) =>
+                    prev.map((s) => s.role === "search" && s.id === e.id
+                      ? { ...s, expanded: !s.expanded } : s))}
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={e.expanded}
+                  onKeyDown={(ev) => {
+                    if (ev.key === "Enter" || ev.key === " ") {
+                      ev.preventDefault();
+                      setTranscript((prev) =>
+                        prev.map((s) => s.role === "search" && s.id === e.id
+                          ? { ...s, expanded: !s.expanded } : s));
+                    }
+                  }}
+                >
+                  <div className="search-result-header">
+                    <span className="search-icon" aria-hidden>🔍</span>
+                    <span className="search-text">
+                      Searched for <em>{e.query.slice(0, 60)}</em>
+                      <span className="search-count">
+                        {" "}· {e.results.length} result{e.results.length === 1 ? "" : "s"}
+                      </span>
+                    </span>
+                    <span className="search-toggle" aria-hidden>
+                      {e.expanded ? "▾" : "▸"}
+                    </span>
+                  </div>
+                  {e.expanded && (
+                    <div className="search-result-list">
+                      {e.results.map((r, ri) => (
+                        <div key={ri} className="search-result-item">
+                          <a
+                            href={r.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            {r.title || r.url}
+                          </a>
+                          {r.snippet && <p>{r.snippet}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            return (
+              <div key={`${e.role}-${i}`} className={`t-entry ${e.role}`}>
+                <span className="t-who">{e.role === "user" ? "You" : "Avatar"}</span>
+                {e.text}
+              </div>
+            );
+          })}
           {interim && (
             <div className="t-entry user interim">
               <span className="t-who">You</span>{interim}…
