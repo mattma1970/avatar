@@ -43,10 +43,31 @@ export interface GazeConfig {
   headPitch: number;
   eyeYaw: number;
   eyePitch: number;
+  /** AVA-31: conversational head motion — speech-driven nods/drift while
+   *  the avatar talks, affirmation nods while the user talks (Head/Neck
+   *  bones, additive world-space; head-only rigs skip it). */
+  speechHead: boolean;
+  /** AVA-31: magnitude multiplier for the speech head motion (0–2; 1 = the
+   *  spec magnitudes; 0 ≡ off). An absolute per-axis cap in the layer
+   *  bounds every setting regardless of this value. */
+  speechGain: number;
+  /** AVA-31: seconds for a nod to dip (lower = snappier; default 0.16). */
+  speechNodDip: number;
+  /** AVA-31: seconds for the head to recover after a nod (lower =
+   *  snappier; default 0.40). */
+  speechNodRecover: number;
+  /** AVA-31: ceiling for the nod rotation, degrees (default 5; a strong
+   *  emphasis nods the full amount, a weak one a fraction of it). */
+  speechNodMax: number;
+  /** AVA-31: minimum seconds between emphasis nods — the anti-bob
+   *  threshold (default 0.4; raise to nod less often). */
+  speechNodGap: number;
 }
 
 export const DEFAULT_GAZE: GazeConfig = {
   auto: true, headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0,
+  speechHead: true, speechGain: 1, speechNodDip: 0.16, speechNodRecover: 0.4,
+  speechNodMax: 5, speechNodGap: 0.4,
 };
 
 /** ARKit gaze morphs (the fallback path — e.g. arkit52.glb has no bones). */

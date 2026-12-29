@@ -40,6 +40,29 @@ every queue drain (between sentences too) and used to flip the avatar to
 "idle" mid-reply, where bored gestures fired while it talked.
 Gate: .smoke/additive_gesture_smoke.mjs; convention + guards documented in
 frontend/public/characters/README.md.
+AVA-31 (2026-12-29, same session): CONVERSATIONAL HEAD MOTION — a
+procedural layer (avatar/conversationalHead.ts) writing the Head/Neck
+bones additively between the mixer and gaze: while speaking, slow
+yaw/tilt drift + emphasis NODS (2–5°) fired by RMS z-score over a
+rolling ~1.6 s baseline read from an AnalyserNode in the player's audio
+graph (pauses ≥ 0.3 s settle; the nod gap GROWS with recent density +
+a 6/12 s cap, so constant emphasis never bobs); while listening,
+affirmation nods (2–4°) on interim STT results, throttled ≥ 2 s. The
+pitch axis belongs to nods only (drift = turns/tilts), so nothing
+stacks past the 8° absolute cap. Settings (on/off, 0–2x gain, nod max
+angle, dip/recovery times, min nod gap) ride GazeConfig — per-character
+localStorage, GazePanel; the nod pulse is EASED (smoothstep). Gate:
+.smoke/conversational_head_smoke.mjs. Same sitting: the utterance
+lifecycle was HARDENED — idle retirements only from speaking/thinking
+(never clobber a pending request's thinking or a mic hold), onBegin
+re-asserts thinking (a stale drain could leave idle through the next
+request's wait), barge-in detaches the utterance id (the server checks
+cancel BETWEEN sentences — one in flight could still play over the
+hold), the player's first-play latch re-arms on true drain, and a bored
+gesture still fading when activity starts is compressed to the 0.25 s
+snap (its 1.2 s natural fade used to bleed into a reply's first
+sentence — the "gesture plays while speaking" report). Status
+transitions log as [status] ... for sittings.
 Session 2 delivered, in order: RPM character support (multi-morph-mesh
 driving + head framing, Matt + AfroMale), Kokoro voice selector (28 packs),
 A2F expressiveness (actor presets + tuning panel + saved custom actors),
@@ -514,7 +537,10 @@ already handles sparse frame arrival).
    (ArmStretch, NailIdle — 50/50) fire as additive layers over it after
    15 s of true idle — watch for pops at gesture start/end (there should
    be none; the judgment sitting is AVA-29's). Speaking or holding the mic
-   resets the idle clock.
+   resets the idle clock. During multi-sentence replies watch the HEAD:
+   emphasis nods + slow drift while it talks (AVA-31), affirmation nods
+   while you hold the mic; the toggle + "Motion amount" live in the Gaze
+   panel (per-character, persisted).
 4. Immediate queue: tracked in Linear — AVA-12 judgment sitting first
    (Matt vs arkit52, body + gaze in play), then the NIM auditions
    project (AVA-2/3 — restarts the NIM), then Level 2 streaming

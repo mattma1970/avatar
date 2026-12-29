@@ -54,6 +54,12 @@ export interface AvatarRenderer {
   setGazeConfig?(cfg: GazeConfig): void;
   /** Active gaze rig support, for UI hints (null = no gaze layer). */
   readonly gazeMode?: GazeMode | null;
+  /** AVA-31: live speech loudness (RMS 0..1) for the conversational head
+   *  layer. Optional; implementations without the layer ignore it. */
+  setSpeechLoudnessProvider?(fn: () => number): void;
+  /** AVA-31: the user produced speech (an interim recognizer result) —
+   *  a beat for the listening affirmations. Optional. */
+  onSpeechBeat?(): void;
 
   /** HUD diagnostic: the named body-animation phase (e.g. "gesture:ArmStretch",
    *  "settle:ArmStretch→Still"). Present on body-animated characters. */

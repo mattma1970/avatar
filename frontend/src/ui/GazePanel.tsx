@@ -67,6 +67,54 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
       <Row label="Eye pitch" value={cfg.eyePitch} min={-10} max={10}
         onChange={(v) => set({ eyePitch: v })}
         title="Fine resting eye tilt" />
+      <div className="gaze-sep" />
+      <label className="gaze-row" title="AVA-31: small speech-correlated head motion — emphasis nods and slow drift while the avatar talks, affirmation nods while you talk. Nothing while idle or thinking.">
+        <input
+          type="checkbox" checked={cfg.speechHead}
+          onChange={(e) => set({ speechHead: e.target.checked })}
+        />
+        <span>Conversational head motion</span>
+      </label>
+      <label className="gaze-row" title="Magnitude of the conversational head motion (1 = default; capped in code so no setting can misbehave).">
+        <span>Motion amount</span>
+        <input
+          type="range" min={0} max={2} step={0.1} value={cfg.speechGain}
+          onChange={(e) => set({ speechGain: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechGain.toFixed(1)}×</span>
+      </label>
+      <label className="gaze-row" title="Ceiling for the nod rotation, in degrees — a barely-emphasized syllable nods a quarter of this, a strong one the full amount.">
+        <span>Nod max</span>
+        <input
+          type="range" min={1} max={8} step={0.5} value={cfg.speechNodMax}
+          onChange={(e) => set({ speechNodMax: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodMax.toFixed(1)}°</span>
+      </label>
+      <label className="gaze-row" title="How quickly a nod dips down, in seconds — lower is snappier.">
+        <span>Nod speed</span>
+        <input
+          type="range" min={0.06} max={0.5} step={0.02} value={cfg.speechNodDip}
+          onChange={(e) => set({ speechNodDip: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodDip.toFixed(2)}s</span>
+      </label>
+      <label className="gaze-row" title="How quickly the head comes back up after a nod, in seconds — lower is snappier.">
+        <span>Nod recovery</span>
+        <input
+          type="range" min={0.15} max={1.2} step={0.05} value={cfg.speechNodRecover}
+          onChange={(e) => set({ speechNodRecover: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodRecover.toFixed(2)}s</span>
+      </label>
+      <label className="gaze-row" title="Minimum seconds between emphasis nods — raise to nod less often. Under constant emphasis nods still space themselves out further on their own.">
+        <span>Nod gap</span>
+        <input
+          type="range" min={0.2} max={6} step={0.1} value={cfg.speechNodGap}
+          onChange={(e) => set({ speechNodGap: Number(e.target.value) })}
+        />
+        <span className="gaze-val">{cfg.speechNodGap.toFixed(1)}s</span>
+      </label>
       <div className="gaze-note">
         {mode ? `rig: ${MODE_NOTE[mode]}` : "no gaze rig"}
       </div>

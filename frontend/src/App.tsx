@@ -55,13 +55,13 @@ export default function App() {
   const faceBuffer = useRef<FaceFrame[]>([]);
   const sendTimeRef = useRef<number>(0);
   const uttRef = useRef<string | null>(null); // current utterance; stale ones are dropped
-  // Utterance lifecycle (AVA-29 review): a reply is OVER only when the
-  // server has finished the utterance AND the audio queue has drained. The
-  // player's onEnded fires on EVERY queue drain — including between
-  // sentences of a live reply (the next chunk hasn't arrived yet) — and
-  // onFirstPlay is latched once, so flipping "idle" there left the avatar
-  // in "idle" while it was still talking, and bored gestures fired
-  // mid-speech. Both flags gate the return to idle.
+  // Utterance lifecycle (AVA-29 review, refined in the AVA-31 sitting): a
+  // reply is OVER only when the server has finished the utterance AND the
+  // audio has fully drained (every accepted sentence finished, nothing
+  // decoding — player.isDrained). Between-sentence gaps keep the avatar
+  // "speaking" (audioDone re-arms on every enqueued sentence; the player's
+  // drain callback is deferred past its decode chain). Both flags gate the
+  // return to idle — a bored gesture can then never fire mid-speech.
   const replyAudioDoneRef = useRef(true);
   const replyServerDoneRef = useRef(true);
 
@@ -222,6 +222,9 @@ export default function App() {
       scene.setGround(next.groundY ?? null); // disc under full-body feet, if any
       next.setCamera?.(scene.camera); // gaze layer: eye contact with the user
       next.setGazeConfig?.(gazeCfgRef.current);
+      // AVA-31: the conversational head layer reads the live loudness of
+      // what the player is actually emitting (analyser on its graph).
+      next.setSpeechLoudnessProvider?.(() => playerRef.current?.getLoudness() ?? 0);
       setGazeMode(next.gazeMode ?? null);
     };
     void build();
@@ -375,6 +378,17 @@ export default function App() {
   }, [actor, faceValues, bsValues, panelDirty, panelCatalog]);
 
   // ---- websocket (mount once) ----
+  // A reply is OVER: return to idle ONLY from a reply-active status. Never
+  // clobber a pending request's "thinking" or an active mic-hold
+  // "listening" — a stale drain flipping "idle" mid-wait let the
+  // bored-gesture clock run around speech (AVA-31 sitting).
+  const retireSpeaking = (why: string) => {
+    if (statusRef.current === "speaking" || statusRef.current === "thinking") {
+      console.info(`[status] ${statusRef.current} -> idle (${why})`);
+      setStatus("idle");
+    }
+  };
+
   useEffect(() => {
     const ensurePlayer = () => {
       if (!playerRef.current) {
@@ -389,7 +403,7 @@ export default function App() {
           // stays "speaking" (AVA-29 review: bored gestures must not fire
           // mid-reply).
           replyAudioDoneRef.current = true;
-          if (replyServerDoneRef.current) setStatus("idle");
+          if (replyServerDoneRef.current) retireSpeaking("audio drained + server done");
         };
         playerRef.current = p;
       }
@@ -404,6 +418,12 @@ export default function App() {
         faceBuffer.current = [];
         replyAudioDoneRef.current = false;
         replyServerDoneRef.current = false;
+        // The server's authoritative "utterance started": re-assert
+        // "thinking" so a stale drain from the previous reply cannot leave
+        // the status at "idle" through this request's wait (the window
+        // between a queued send and its dispatch). Never clobbers an
+        // active mic-hold.
+        if (statusRef.current !== "listening") setStatus("thinking");
         // Barge-in: a new utterance supersedes whatever is still playing.
         // Without this, the old audio clock keeps running and the new
         // utterance's frames (tMs from 0) get sampled against a stale,
@@ -412,6 +432,12 @@ export default function App() {
       },
       onSentence: (utt, _i, durMs, b64) => {
         if (utt !== uttRef.current) return; // stale utterance
+        // AVA-31 review fix: an enqueued sentence means audio is pending
+        // AGAIN. Without re-arming here, a between-sentences queue drain
+        // left replyAudioDoneRef stale-true, and the server's onEnd then
+        // flipped the avatar to "idle" while later sentences were still
+        // playing — bored gestures fired mid-speech.
+        replyAudioDoneRef.current = false;
         void ensurePlayer().enqueue(b64, durMs);
       },
       onFace: (utt, tMs, w) => {
@@ -420,6 +446,7 @@ export default function App() {
       },
       onState: (s) => { if (s === "thinking") setStatus("thinking"); },
       onAgentText: (utt, text) => {
+        if (utt !== uttRef.current) return; // stale utterance (barge-in)
         // Group consecutive sentences of one reply into one bubble.
         setTranscript((t) => {
           const last = t[t.length - 1];
@@ -433,15 +460,23 @@ export default function App() {
         if (utt !== uttRef.current) return; // stale utterance (barge-in)
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
         // Server finished the utterance. Return to idle only when the
-        // audio has drained too (or never came): the player's onEnded
-        // handles the drain, this is the no-audio path.
+        // audio has fully drained too (every accepted sentence finished,
+        // nothing decoding — isDrained) or never came: the player's
+        // onEnded handles the drain, this is the no-audio path.
         replyServerDoneRef.current = true;
-        if (!playerRef.current?.isActive || replyAudioDoneRef.current) setStatus("idle");
+        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
+          retireSpeaking("server end; no audio pending");
+        }
       },
       onError: (m) => {
-        replyAudioDoneRef.current = true;
+        setError(m);
+        // No more sentences are coming. If audio is still playing, the
+        // drain retires the status when it finishes; otherwise (and only
+        // from a reply-active status) return to idle now.
         replyServerDoneRef.current = true;
-        setError(m); setStatus("idle");
+        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
+          retireSpeaking("error");
+        }
       },
     });
     socketRef.current = socket;
@@ -463,7 +498,7 @@ export default function App() {
     // a queue drain between sentences is a GAP, not the utterance's end.
     player.onEnded = () => {
       replyAudioDoneRef.current = true;
-      if (replyServerDoneRef.current) setStatus("idle");
+      if (replyServerDoneRef.current) retireSpeaking("audio drained + server done");
     };
     sendTimeRef.current = performance.now();
     setTtfaMs(null);
@@ -542,6 +577,10 @@ export default function App() {
       }
       interimRef.current = interimTxt;
       setInterim(interimTxt);
+      // AVA-31: each interim phrase is a "the user just said something"
+      // beat — the conversational head layer throttles it (≥2 s) into
+      // small affirmation nods while listening.
+      if (interimTxt) avatarRef.current?.onSpeechBeat?.();
     };
     r.onerror = (e) => {
       // Unrecoverable mic/permission errors end the hold; onend then sends
@@ -608,6 +647,13 @@ export default function App() {
     socketRef.current?.sendCancel();
     playerRef.current?.cancel();
     faceBuffer.current = [];
+    // Detach the utterance id: the server checks cancel BETWEEN sentences,
+    // so one already in flight can still arrive — dropping it here (and
+    // every other stale message for that utterance) keeps it from playing
+    // over the mic hold. Nothing is pending anymore.
+    uttRef.current = null;
+    replyAudioDoneRef.current = true;
+    replyServerDoneRef.current = true;
     setStatus("idle");
   };
 

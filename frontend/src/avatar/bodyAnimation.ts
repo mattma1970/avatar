@@ -321,6 +321,13 @@ export class BodyAnimator {
   private gestureT = 0;
   private gestureCap = 0;
   private nextGestureIn = GESTURE_IDLE_DELAY;
+  /** Wall clock for fade-window bookkeeping (AVA-31 sitting fix). */
+  private elapsed = 0;
+  /** A bored gesture still fading out after its natural exit — compressed
+   *  to EXIT_SNAP when the state leaves idle, so a gesture that ended right
+   *  before speech never keeps fading INTO the first sentence (the
+   *  "gesture plays while speaking" report). */
+  private gestureFade: { action: THREE.AnimationAction; endsAt: number } | null = null;
   private state: AvatarState = "idle";
   // Active gesture-exit crossfade (null outside one): the weights are mixer
   // fadeIn/fadeOut interpolants; this struct only tracks WHEN to finish and
@@ -410,8 +417,12 @@ export class BodyAnimator {
   setState(state: AvatarState): void {
     if (state === this.state) return;
     this.state = state;
-    // ANY activity (speaking, thinking, the user holding the mic) resets
-    // the bored-gesture clock to the full quiet stretch (AVA-29 review).
+    // ANY activity: activity resets the bored-gesture clock (below), and a
+    // gesture still fading out from a just-ended idle stretch is compressed
+    // to the fast snap — the natural 1.2 s fade must never bleed into the
+    // start of speech (AVA-31 sitting: "idle gestures played while the
+    // character was speaking").
+    this.snapGestureFade();
     this.nextGestureIn = GESTURE_IDLE_DELAY;
     // A new utterance interrupts a gesture immediately. An ADDITIVE layer
     // (AVA-29) just fades out fast and the state switch proceeds as normal
@@ -434,6 +445,7 @@ export class BodyAnimator {
   }
 
   update(dt: number): void {
+    this.elapsed += dt;
     // Natural LoopOnce completion can expose a terminal-frame discontinuity
     // even when the imported clip's sampled tail lands on the idle rest pose.
     // Freeze on the previous bridged tail sample and begin the normal exit
@@ -538,6 +550,7 @@ export class BodyAnimator {
 
   private startGesture(): void {
     const clip = this.gestureClips[Math.floor(Math.random() * this.gestureClips.length)];
+    this.gestureFade = null; // a live gesture owns its action; no stale fade
     const a = this.actionFor(
       clip, false, this.gesturesAdditive ? THREE.AdditiveAnimationBlendMode : undefined);
     this.gesture = a;
@@ -564,6 +577,20 @@ export class BodyAnimator {
     this.current = a;
   }
 
+  /** Compress a still-fading bored gesture to the fast snap: the natural
+   *  exit fade (1.2 s) must never bleed into the start of speech — a
+   *  gesture that ended right before a reply looked like it was "playing
+   *  while speaking" (AVA-31 sitting). Cleared once used or expired. */
+  private snapGestureFade(): void {
+    if (!this.gestureFade) return;
+    if (this.elapsed < this.gestureFade.endsAt) {
+      this.gestureFade.action.stopFading();
+      this.gestureFade.action.setEffectiveWeight(1);
+      this.gestureFade.action.fadeOut(EXIT_SNAP);
+    }
+    this.gestureFade = null;
+  }
+
   private endGesture(fade: number): void {
     const outgoing = this.gesture;
     this.gesture = null;
@@ -580,6 +607,10 @@ export class BodyAnimator {
         outgoing.stopFading();
         outgoing.setEffectiveWeight(1);
         outgoing.fadeOut(fade);
+        // Remember the fade so a state change can compress it (see
+        // gestureFade) — the natural exit is 1.2 s, far too long to keep
+        // playing into the start of a reply.
+        this.gestureFade = fade > 0 ? { action: outgoing, endsAt: this.elapsed + fade } : null;
       }
       return;
     }
