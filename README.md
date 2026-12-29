@@ -97,8 +97,8 @@ Notes:
 | `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
 | `LLM_SYSTEM_PROMPT` | *(persona)* | system prompt; the default asks for short, plain, spoken-style replies |
 | `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF (Mistral, Qwen, LFM2.5…) |
-| `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; written to backend logs and persisted to `AGENT_TRACE_FILE`; off by default so routine logs never contain conversation bodies |
-| `AGENT_TRACE_FILE` | `/logs/agent-trace.jsonl` | JSONL file path for trace events when `AGENT_TRACE=1`; compose mounts host `./logs` at `/logs`, so the default appears at `./logs/agent-trace.jsonl` |
+| `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; written to backend logs and persisted to a timestamped JSONL file; off by default so routine logs never contain conversation bodies |
+| `AGENT_TRACE_FILE` | `/logs/agent-trace-{timestamp}.jsonl` | Timestamped JSONL path template for trace events when `AGENT_TRACE=1`; `{timestamp}` expands at backend start to UTC `YYYYMMDD-HHMMSS` (e.g. `agent-trace-20261229-233200.jsonl`), with a `-1` suffix on same-second collisions; compose mounts host `./logs` at `/logs` |
 | `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
 | `A2F_BRIDGE_PATH` | *(empty)* | path to compiled A2F bridge binary |
 | `SAMPLE_RATE` | `24000` | TTS output sample rate |

@@ -71,9 +71,12 @@ class Settings:
     # Off by default; routine logs never include conversation bodies.
     agent_trace: bool = _bool("AGENT_TRACE", False)
     # JSONL destination for trace events when AGENT_TRACE=1. Compose mounts
-    # host ./logs at /logs, so the default lands in ./logs/agent-trace.jsonl.
-    agent_trace_file: str = os.getenv("AGENT_TRACE_FILE",
-                                      "/logs/agent-trace.jsonl")
+    # host ./logs at /logs. `{timestamp}` is replaced at startup with a UTC
+    # stamp (YYYYMMDD-HHMMSS), so each backend run gets its own file instead
+    # of appending to/overwriting previous traces.
+    agent_trace_file: str = (
+        os.getenv("AGENT_TRACE_FILE", "").strip()
+        or "/logs/agent-trace-{timestamp}.jsonl")
 
 
 settings = Settings()

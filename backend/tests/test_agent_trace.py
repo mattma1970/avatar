@@ -3,6 +3,7 @@ import logging
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 import httpx
 
@@ -10,7 +11,8 @@ from app.agent.classifier import IntentClassifier, IntentResult
 from app.agent.llm_client import LLMClient
 from app.agent.loop import AgentLoop
 from app.agent.tools import FirecrawlSearch, ToolFailure, ToolRegistry
-from app.agent.trace import AgentTrace, configure_trace_logging
+from app.agent.trace import (AgentTrace, configure_trace_logging,
+                             resolve_trace_file_path)
 
 
 def sse(*objects):
@@ -419,6 +421,62 @@ class TraceFilePersistenceTests(unittest.TestCase):
         AgentTrace("turn-off", enabled=False).emit(
             "turn_start", user_text="must not persist")
         self.assertFalse(os.path.exists(self.path))
+
+    def test_timestamp_template_creates_utc_stamped_filename(self):
+        template = os.path.join(self.tmp.name, "logs",
+                                "agent-trace-{timestamp}.jsonl")
+        active = configure_trace_logging(enabled=True, file_path=template)
+        self.assertRegex(
+            os.path.basename(active),
+            r"^agent-trace-\d{8}-\d{6}\.jsonl$")
+        self.assertNotIn("{timestamp}", active)
+        AgentTrace("turn-stamped", enabled=True).emit(
+            "turn_start", user_text="stamped")
+        with open(active, encoding="utf-8") as fh:
+            events = [json.loads(line) for line in fh.read().splitlines()]
+        self.assertEqual(events[0]["event"], "turn_start")
+        self.assertEqual(events[0]["user_text"], "stamped")
+
+    def test_timestamped_runs_create_distinct_files_and_keep_history(self):
+        template = os.path.join(self.tmp.name, "logs",
+                                "agent-trace-{timestamp}.jsonl")
+        first = configure_trace_logging(enabled=True, file_path=template)
+        AgentTrace("turn-one", enabled=True).emit(
+            "turn_start", user_text="first run")
+        configure_trace_logging(enabled=False)
+        second = configure_trace_logging(enabled=True, file_path=template)
+        AgentTrace("turn-two", enabled=True).emit(
+            "turn_start", user_text="second run")
+        configure_trace_logging(enabled=False)
+
+        self.assertNotEqual(first, second)
+        with open(first, encoding="utf-8") as fh:
+            first_events = [json.loads(line)
+                            for line in fh.read().splitlines()]
+        with open(second, encoding="utf-8") as fh:
+            second_events = [json.loads(line)
+                             for line in fh.read().splitlines()]
+        self.assertEqual([event["user_text"] for event in first_events],
+                         ["first run"])
+        self.assertEqual([event["user_text"] for event in second_events],
+                         ["second run"])
+
+    def test_timestamp_resolution_adds_suffix_on_same_second_collision(self):
+        template = os.path.join(self.tmp.name, "logs",
+                                "agent-trace-{timestamp}.jsonl")
+        now = datetime(2026, 12, 29, 23, 32, 0, tzinfo=timezone.utc)
+        resolved = resolve_trace_file_path(template, now=now)
+        self.assertTrue(resolved.endswith(
+            "agent-trace-20261229-233200.jsonl"))
+        os.makedirs(os.path.dirname(resolved), exist_ok=True)
+        with open(resolved, "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        collision = resolve_trace_file_path(template, now=now)
+        self.assertTrue(collision.endswith(
+            "agent-trace-20261229-233200-1.jsonl"))
+        self.assertEqual(
+            resolve_trace_file_path("/tmp/exact.jsonl", now=now),
+            "/tmp/exact.jsonl")
 
     def test_unwritable_trace_path_falls_back_without_raising(self):
         blocked_parent = os.path.join(self.tmp.name, "file-not-dir")
