@@ -18,6 +18,8 @@
  *   U14 nod max           -> the ceiling is the knob (2 vs 5 deg)
  *   U15 nod gap           -> a 2.5 s minimum gap spaces nods out under
  *                            constant emphasis; the default chains densely
+ *   U16 nod trigger       -> a ~1.8σ jump stays silent at the default 2.2σ
+ *                            and nods at 1.3σ; a strong jump nods at both
  *
  * Integration (real Matt rig + BodyAnimator + GazeController, mixer ->
  * layer -> gaze, the avatar's write order): per-frame head motion stays
@@ -391,6 +393,38 @@ console.log("== unit: scripted envelopes on a synthetic Neck->Head rig ==");
       `U15 a 3.0 s gap spaces nods out (${sparse.count} nods, min spacing ${sparse.minSpacing === 1e9 ? "-" : sparse.minSpacing.toFixed(2)} s)`);
     chk(dense.count >= 5,
       `U15 the default gap nods noticeably more (${dense.count} nods)`);
+  }
+
+  // U16 — the Nod trigger is the sensitivity: a moderate emphasis over a
+  // NOISY baseline (measured z between the two thresholds — a flat
+  // baseline makes every spike's z enormous and can't discriminate) stays
+  // silent at the default 2.2σ and nods at 1.3σ; a strong jump nods at both.
+  {
+    const run16 = (trigger, spikeVal) => {
+      const rig = mkRig();
+      const layer = new ConversationalHead(rig.root);
+      layer.setConfig(trigger === undefined
+        ? { enabled: true, gain: 1 }
+        : { enabled: true, gain: 1, nodTrigger: trigger });
+      const samples = [];
+      for (let t = 0; t < 12; t += DT) {
+        const atSpike = t >= 3 && (t - 3) % 1.6 < 0.08;
+        const loud = atSpike ? spikeVal : 0.2 + 0.045 * Math.sin(6.3 * t);
+        layer.update(DT, loud, "speaking");
+        samples.push({ t, pitch: layer.lastOutput.pitch });
+      }
+      let nods = 0;
+      for (let i = 1; i < samples.length; i++) {
+        if (samples[i].t >= 3 && samples[i].pitch < -1.5 && samples[i - 1].pitch >= -1.5) nods++;
+      }
+      return nods;
+    };
+    const strong = run16(undefined, 0.5);
+    const moderateDefault = run16(undefined, 0.28);
+    const moderateLow = run16(1.3, 0.28);
+    chk(strong >= 3, `U16 strong emphasis nods at the default trigger (${strong})`);
+    chk(moderateDefault <= 1, `U16 a moderate jump stays silent at 2.2σ (${moderateDefault})`);
+    chk(moderateLow >= 3, `U16 the same jump nods at 1.3σ (${moderateLow})`);
   }
 }
 

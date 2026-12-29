@@ -182,6 +182,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       nodRecover: this.gazeCfg.speechNodRecover,
       nodMax: this.gazeCfg.speechNodMax,
       nodGap: this.gazeCfg.speechNodGap,
+      nodTrigger: this.gazeCfg.speechNodTrigger,
     });
   }
 
@@ -202,6 +203,7 @@ export class ARKitGLBAvatar implements AvatarRenderer {
       nodRecover: this.gazeCfg.speechNodRecover,
       nodMax: this.gazeCfg.speechNodMax,
       nodGap: this.gazeCfg.speechNodGap,
+      nodTrigger: this.gazeCfg.speechNodTrigger,
     });
   }
 

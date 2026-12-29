@@ -62,12 +62,16 @@ export interface GazeConfig {
   /** AVA-31: minimum seconds between emphasis nods — the anti-bob
    *  threshold (default 0.4; raise to nod less often). */
   speechNodGap: number;
+  /** AVA-31: emphasis sensitivity — how many standard deviations above
+   *  the rolling average a loudness moment must be to nod (default 2.2;
+   *  lower = more nods, higher = fewer). */
+  speechNodTrigger: number;
 }
 
 export const DEFAULT_GAZE: GazeConfig = {
   auto: true, headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0,
   speechHead: true, speechGain: 1, speechNodDip: 0.16, speechNodRecover: 0.4,
-  speechNodMax: 5, speechNodGap: 0.4,
+  speechNodMax: 5, speechNodGap: 0.4, speechNodTrigger: 2.2,
 };
 
 /** ARKit gaze morphs (the fallback path — e.g. arkit52.glb has no bones). */

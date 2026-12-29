@@ -11,8 +11,10 @@ import type { AvatarState } from "./types";
  *        voice is audible — the pitch axis belongs to the nods, so drift
  *        can never stack onto a nod;
  *      · a small emphasis nod on loudness jumps — an RMS z-score against a
- *        rolling ~1.6 s baseline — whose amplitude maps proportionally onto
- *        a user-tunable ceiling (Nod max, degrees), with a user-tunable
+ *        rolling ~1.6 s baseline (the sensitivity is user-tunable: Nod
+ *        trigger, standard deviations above average) — whose amplitude maps
+ *        proportionally onto a
+ *        user-tunable ceiling (Nod max, degrees), with a user-tunable
  *        minimum gap (~0.4 s default) that GROWS with recent nod density
  *        plus a hard rate cap (6 per 12 s), so the head never bobs even
  *        under constant emphasis;
@@ -51,7 +53,12 @@ const ENV_ATTACK = 25, ENV_RELEASE = 8; // envelope smoothing (per s): emphasis 
 const PAUSE_SETTLE = 0.3;     // s of silence before settling back to baseline
 const BASELINE_N = 96;        // envelope samples in the rolling baseline (~1.6 s @ 60 fps)
 const BASELINE_SKIP = 10;     // newest samples excluded — a spike must not raise its own bar
-const EMPH_Z = 2.2;           // z-score over the baseline that counts as emphasis
+const EMPH_Z_RANGE = [1.2, 5] as const;
+// …the sensitivity itself is user-tunable (Nod trigger, Gaze panel — how
+// many standard-deviations-above-average a moment must be; lower = more
+// nods, higher = fewer). The absolute jump below stays internal: it is the
+// degenerate-silence guard, not a feel knob.
+const DEF_EMPH_Z = 2.2;
 const EMPH_ABS = 0.06;        // …and the absolute jump (degenerate-silence guard)
 const NOD_WINDOW = 12, NOD_CAP = 6; // hard rate cap: nods per window
 // Minimum seconds between emphasis nods — the user-facing anti-bob
@@ -109,6 +116,9 @@ export interface SpeechHeadConfig {
   nodMax: number;
   /** Minimum seconds between emphasis nods (the anti-bob threshold). */
   nodGap: number;
+  /** Emphasis sensitivity: how many standard deviations above the rolling
+   *  average a loudness moment must be to nod (lower = more nods). */
+  nodTrigger: number;
 }
 
 export class ConversationalHead {
@@ -134,6 +144,7 @@ export class ConversationalHead {
   private nodFall = DEF_NOD_FALL; // recovery time (s, user-tunable)
   private nodMax = DEF_NOD_MAX;   // rotation ceiling (deg, user-tunable)
   private nodGap = DEF_NOD_GAP;   // min s between nods (user-tunable)
+  private emphZ = DEF_EMPH_Z;     // z-threshold: sensitivity (user-tunable)
   private nodTimes: number[] = [];
 
   // drift (current / target, degrees — yaw and tilt only; pitch is the
@@ -186,6 +197,7 @@ export class ConversationalHead {
     if (cfg.nodRecover !== undefined) this.nodFall = clamp(cfg.nodRecover, ...NOD_RECOVER_RANGE);
     if (cfg.nodMax !== undefined) this.nodMax = clamp(cfg.nodMax, ...NOD_MAX_RANGE);
     if (cfg.nodGap !== undefined) this.nodGap = clamp(cfg.nodGap, ...NOD_GAP_RANGE);
+    if (cfg.nodTrigger !== undefined) this.emphZ = clamp(cfg.nodTrigger, ...EMPH_Z_RANGE);
   }
 
   /** The user produced speech (an interim recognizer result arrived).
@@ -233,7 +245,7 @@ export class ConversationalHead {
       // into sparse, organic nods instead of chaining into a bob. The
       // base gap is the user's knob (Nod gap, Gaze panel).
       const gap = this.nodGap + GAP_STEP * recent;
-      if (z > EMPH_Z && this.env - mean > EMPH_ABS
+      if (z > this.emphZ && this.env - mean > EMPH_ABS
           && this.t - this.lastNod >= gap && recent < NOD_CAP) {
         this.lastNod = this.t;
         this.nodTimes.push(this.t);
@@ -241,8 +253,8 @@ export class ConversationalHead {
         this.nodT = 0;
         // The loudness jump maps proportionally onto the user-tunable
         // ceiling: a barely-emphasized syllable nods a quarter of it, a
-        // strong one the full amount.
-        const zf = clamp((z - EMPH_Z) / 3.5, 0, 1);
+        // strong one the full amount (measured past the trigger).
+        const zf = clamp((z - this.emphZ) / 3.5, 0, 1);
         this.nodAmp = this.nodMax * (0.25 + 0.75 * zf);
         // …plus a small random left/right rotation, a fraction of the nod:
         this.nodYawAmp = (Math.random() < 0.5 ? -1 : 1)
