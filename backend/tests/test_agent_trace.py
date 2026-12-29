@@ -1,5 +1,7 @@
 import json
 import logging
+import os
+import tempfile
 import unittest
 
 import httpx
@@ -8,7 +10,7 @@ from app.agent.classifier import IntentClassifier, IntentResult
 from app.agent.llm_client import LLMClient
 from app.agent.loop import AgentLoop
 from app.agent.tools import FirecrawlSearch, ToolFailure, ToolRegistry
-from app.agent.trace import AgentTrace
+from app.agent.trace import AgentTrace, configure_trace_logging
 
 
 def sse(*objects):
@@ -358,6 +360,78 @@ class AgentTraceTests(unittest.IsolatedAsyncioTestCase):
                             for event in events))
         self.assertTrue(any(event["event"] == "llm_response"
                             for event in events))
+
+
+class TraceFilePersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(configure_trace_logging, False, "")
+        self.path = os.path.join(self.tmp.name, "logs",
+                                 "agent-trace.jsonl")
+
+    def test_enabled_trace_persists_jsonl_to_configured_file(self):
+        active = configure_trace_logging(enabled=True, file_path=self.path)
+        self.assertEqual(active, self.path)
+        trace = AgentTrace("turn-file", enabled=True)
+        trace.emit("turn_start", user_text="remember this prompt",
+                   history_messages=0)
+        trace.emit("agent_output", text="remember this answer",
+                   segment="answer")
+        trace.emit("turn_end", answer="remember this answer", searched=False)
+
+        self.assertTrue(os.path.exists(self.path))
+        with open(self.path, encoding="utf-8") as fh:
+            lines = [line for line in fh.read().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        events = [json.loads(line) for line in lines]
+        self.assertEqual(
+            [event["event"] for event in events],
+            ["turn_start", "agent_output", "turn_end"])
+        self.assertEqual([event["seq"] for event in events], [1, 2, 3])
+        self.assertTrue(all(event["turn_id"] == "turn-file"
+                            for event in events))
+        self.assertEqual(events[0]["user_text"], "remember this prompt")
+        self.assertEqual(events[1]["text"], "remember this answer")
+        self.assertEqual(events[2]["answer"], "remember this answer")
+
+    def test_enabled_trace_appends_across_reconfiguration(self):
+        self.assertEqual(
+            configure_trace_logging(enabled=True, file_path=self.path),
+            self.path)
+        AgentTrace("turn-a", enabled=True).emit("turn_start", user_text="one")
+        # Reconfiguring to the same path must not truncate or duplicate.
+        self.assertEqual(
+            configure_trace_logging(enabled=True, file_path=self.path),
+            self.path)
+        AgentTrace("turn-b", enabled=True).emit("turn_start", user_text="two")
+
+        with open(self.path, encoding="utf-8") as fh:
+            events = [json.loads(line) for line in fh.read().splitlines()]
+        self.assertEqual([event["turn_id"] for event in events],
+                         ["turn-a", "turn-b"])
+        self.assertEqual([event["user_text"] for event in events],
+                         ["one", "two"])
+
+    def test_disabled_trace_does_not_create_or_write_trace_file(self):
+        self.assertIsNone(
+            configure_trace_logging(enabled=False, file_path=self.path))
+        AgentTrace("turn-off", enabled=False).emit(
+            "turn_start", user_text="must not persist")
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_unwritable_trace_path_falls_back_without_raising(self):
+        blocked_parent = os.path.join(self.tmp.name, "file-not-dir")
+        with open(blocked_parent, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        bad_path = os.path.join(blocked_parent, "agent-trace.jsonl")
+        self.assertIsNone(
+            configure_trace_logging(enabled=True, file_path=bad_path))
+        # stderr tracing remains usable even when the file sink failed.
+        with self.assertLogs("app.agent.trace", level="INFO") as captured:
+            AgentTrace("turn-fallback", enabled=True).emit(
+                "turn_start", user_text="still traced")
+        self.assertIn("still traced", captured.output[0])
 
 
 if __name__ == "__main__":

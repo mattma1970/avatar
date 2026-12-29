@@ -70,6 +70,10 @@ class Settings:
     # sends them) + tool calls/results to the `app.agent.trace` logger.
     # Off by default; routine logs never include conversation bodies.
     agent_trace: bool = _bool("AGENT_TRACE", False)
+    # JSONL destination for trace events when AGENT_TRACE=1. Compose mounts
+    # host ./logs at /logs, so the default lands in ./logs/agent-trace.jsonl.
+    agent_trace_file: str = os.getenv("AGENT_TRACE_FILE",
+                                      "/logs/agent-trace.jsonl")
 
 
 settings = Settings()
