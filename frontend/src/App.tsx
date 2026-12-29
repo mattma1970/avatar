@@ -438,19 +438,28 @@ export default function App() {
       },
       onSentence: (utt, _i, durMs, b64) => {
         if (utt !== uttRef.current) return; // stale utterance
-        // AVA-31 review fix: an enqueued sentence means audio is pending
+        // AVA-23 review fix: an enqueued sentence means audio is pending
         // AGAIN. Without re-arming here, a between-sentences queue drain
         // left replyAudioDoneRef stale-true, and the server's onEnd then
         // flipped the avatar to "idle" while later sentences were still
         // playing — bored gestures fired mid-speech.
         replyAudioDoneRef.current = false;
-        // Safety net (AVA-31 sitting): a sentence arriving means an
-        // utterance is ACTIVE — if the status was wrongly retired to
-        // "idle" (the isActive bug in onEnd/onError), correct it NOW so
-        // the gesture clock stops counting during speech.
+        // Transition from "thinking" to "speaking" the moment a sentence
+        // arrives — don't wait for the player's onFirstPlay (its latch is
+        // unreliable across the search-then-answer gap: the progress
+        // message drains, re-arms the latch, and the answer's first play
+        // fires a redundant no-op while the status never left "thinking"
+        // in the push-to-talk path — AVA-23 sitting: eyes stayed in
+        // thinking look-away during the entire spoken answer).
+        if (statusRef.current === "thinking") {
+          console.info("[status] thinking -> speaking (sentence arriving)");
+          setStatus("speaking");
+        }
+        // Safety net: if the status was wrongly retired to "idle", correct
+        // it so the gesture clock stops counting during speech.
         if (statusRef.current === "idle") {
-          console.info("[status] idle -> thinking (sentence arrived; safety net)");
-          setStatus("thinking");
+          console.info("[status] idle -> speaking (sentence arrived; safety net)");
+          setStatus("speaking");
         }
         void ensurePlayer().enqueue(b64, durMs);
       },
@@ -458,7 +467,16 @@ export default function App() {
         if (utt !== uttRef.current) return; // stale utterance
         faceBuffer.current.push({ tMs, weights: w });
       },
-      onState: (s) => { if (s === "thinking") setStatus("thinking"); },
+      onState: (s) => {
+        if (s === "thinking") setStatus("thinking");
+        // The server sends "speaking" after all sentences are sent —
+        // catch it as a safety net if onFirstPlay/onSentence didn't
+        // transition the status (AVA-23: the eyes stayed in thinking
+        // look-away during the entire spoken answer).
+        if (s === "speaking" && statusRef.current === "thinking") {
+          setStatus("speaking");
+        }
+      },
       onSearch: (status, query, results) => {
         // Show the search activity in the chat — the user needs to know
         // the avatar is looking something up (AVA-23).
