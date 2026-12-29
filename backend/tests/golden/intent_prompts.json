@@ -62,6 +62,102 @@
       "text": "That's perfect, thanks",
       "expect": { "intent": "smalltalk", "needs_search": false }
     },
+    {
+      "id": "smalltalk_checkin_doing",
+      "category": "smalltalk",
+      "text": "How are you doing?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_checkin_today",
+      "category": "smalltalk",
+      "text": "How are you today?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_checkin_going",
+      "category": "smalltalk",
+      "text": "How are you going?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_greeting_plus_checkin_going_today",
+      "category": "smalltalk",
+      "text": "Hi how are you going today",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_greeting_plus_checkin_doing",
+      "category": "smalltalk",
+      "text": "Hi, how are you doing?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_greeting_plus_checkin_hello",
+      "category": "smalltalk",
+      "text": "Hello, how are you doing today?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_you_doing",
+      "category": "smalltalk",
+      "text": "How you doing?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_you",
+      "category": "smalltalk",
+      "text": "How you?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_have_you_been",
+      "category": "smalltalk",
+      "text": "How have you been?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_s_it_going_today",
+      "category": "smalltalk",
+      "text": "How's it going today?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_s_your_day",
+      "category": "smalltalk",
+      "text": "How's your day going?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_are_things",
+      "category": "smalltalk",
+      "text": "How are things?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_state_plus_checkin",
+      "category": "smalltalk",
+      "text": "I'm fine, how are you?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_good_plus_checkin",
+      "category": "smalltalk",
+      "text": "Good, how are you?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_how_do_you_do",
+      "category": "smalltalk",
+      "text": "How do you do?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
+    {
+      "id": "smalltalk_whats_new",
+      "category": "smalltalk",
+      "text": "What's new?",
+      "expect": { "intent": "smalltalk", "needs_search": false }
+    },
 
     {
       "id": "intro_capabilities",
@@ -936,6 +1032,39 @@
         "needs_search": true,
         "suggested_tool": "web_search",
         "search_query_contains": ["latest", "ai news"]
+      }
+    },
+    {
+      "id": "boundary_how_are_hurricanes_factual",
+      "category": "boundary",
+      "text": "How are hurricanes formed?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["hurricanes", "formed"]
+      }
+    },
+    {
+      "id": "boundary_how_are_your_stocks_factual",
+      "category": "boundary",
+      "text": "How are your stocks doing?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["stocks", "doing"]
+      }
+    },
+    {
+      "id": "boundary_whats_new_in_ai_factual",
+      "category": "boundary",
+      "text": "What's new in AI?",
+      "expect": {
+        "intent": "factual",
+        "needs_search": true,
+        "suggested_tool": "web_search",
+        "search_query_contains": ["new", "ai"]
       }
     },
 

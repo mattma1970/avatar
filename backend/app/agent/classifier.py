@@ -132,21 +132,72 @@ class RegexClassifier(IntentClassifier):
     calls, no calibration, no "the model might know this."
     """
 
+    # Small-talk building blocks. Every small-talk rule is anchored to the
+    # whole utterance: "Hi, what's the capital of France?" is a factual
+    # question, not small talk. (AVA-23 golden suite)
+    _GREETING = (
+        r"(?:hi|hello|hey|yo|howdy|good\s+(?:morning|afternoon|evening))"
+        r"(?:\s*,?\s+there)?"
+    )
+    # Conversational check-ins with optional continuations:
+    # "how are you doing today?", "how's it going?", "how you doing?",
+    # "how have you been?", "how's your day going?".
+    _CHECKIN = (
+        r"(?:and\s+)?(?:"
+        r"how\s+(?:are|r)\s+you\b"
+        r"(?:\s+(?:doing|going|today|tonight|feeling|holding\s+up))*"
+        r"|how\s+you\b(?:\s+(?:doing|doin[g']?|going|been|today|tonight))*"
+        r"|how\s+(?:are|r)\s+things(?:\s+going)?(?:\s+(?:today|now))?"
+        r"|how(?:['’]s|\s+is)\s+it\s+going(?:\s+(?:today|tonight|now))?"
+        r"|how(?:['’]s|\s+is)\s+(?:your\s+day|everything|life|things)"
+        r"(?:\s+going)?(?:\s+(?:today|tonight|now|with\s+you))?"
+        r"|how(?:\s+have|['’]ve)\s+you\s+been(?:\s+(?:lately|today|recently))?"
+        r"|how\s+do\s+you\s+do"
+        r"|what(?:['’]s|\s+is)\s+up(?:,?\s+(?:with\s+you|man|buddy|friend))?"
+        r"|what(?:['’]s|\s+is)\s+new"
+        r"|sup"
+        r"|(?:how\s+about|what\s+about|and)\s+you"
+        r")"
+    )
+    # User's own state: "I'm fine", "Good thanks", "Not bad", "Doing well".
+    _STATE = (
+        r"(?:i(?:['’]m|\s+am)\s+)?"
+        r"(?:good|fine|great|well|okay|ok|alright|all\s+right|"
+        r"not\s+bad|pretty\s+good|doing\s+(?:well|good|fine|great))"
+        r"(?:\s*,?\s*(?:thanks|thank\s+you))?"
+    )
+
     # Each entry: (intent_name, compiled_regex)
     # The regex matches → this category is exempt (no search needed).
     _EXEMPT_RULES: list[tuple[str, str]] = [
         (
             INTENT_SMALL_TALK,
-            # Anchored to the whole utterance: "Hi, what's the capital of
-            # France?" is a factual question, not small talk. (AVA-23
-            # golden suite)
+            r"^" + _GREETING + r"[\s!.,?]*$",
+        ),
+        (
+            INTENT_SMALL_TALK,
+            r"^" + _CHECKIN + r"[\s!.,?]*$",
+        ),
+        (
+            INTENT_SMALL_TALK,
+            # Greeting + check-in: "Hi, how are you doing today?",
+            # "Hi how are you going today", "Hey there, how's it going?".
+            r"^" + _GREETING + r"[\s,!.;:…-]+" + _CHECKIN + r"[\s!.,?]*$",
+        ),
+        (
+            INTENT_SMALL_TALK,
+            r"^" + _STATE + r"[\s!.,?]*$",
+        ),
+        (
+            INTENT_SMALL_TALK,
+            # State + check-in: "Good, how are you?", "I'm fine, how are you?",
+            # "Fine thanks, and you?".
+            r"^" + _STATE + r"[\s,!.;:…-]+" + _CHECKIN + r"[\s!.,?]*$",
+        ),
+        (
+            INTENT_SMALL_TALK,
             r"^(?:"
-            r"(?:hi|hello|hey|yo|howdy)(?:\s+there)?"
-            r"(?:[,!. ]+\s*(?:how\s+(?:are|r)\s+you|"
-            r"how['’]s\s+it\s+going|what['’]s\s+up))?"
-            r"|good\s+(?:morning|afternoon|evening)"
-            r"|how\s+(?:are|r)\s+you|how['’]s\s+it\s+going|what['’]s\s+up|sup"
-            r"|(?:thanks|thank\s+you)"
+            r"(?:thanks|thank\s+you)"
             r"(?:[, ]+(?:that(?:['’]s|\s+was|\s+is)\s+)?"
             r"(?:helpful|great|useful|so\s+much|a\s+lot|for\s+(?:that|the\s+help)))?"
             r"|(?:that(?:['’]s|\s+is)\s+)?(?:great|awesome|cool|perfect|good|nice)"
