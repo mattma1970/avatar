@@ -13,6 +13,10 @@ docker compose run --rm \
   backend python -m unittest discover -s tests -p "test_intent_golden.py" -v
 ```
 
+Each case is generated as its own unittest method
+(`test_golden_<case id>`), so the runner's "Ran N tests" count matches
+the dataset (105 golden cases + 2 harness checks at last count).
+
 ## Case schema
 
 Every case has a unique `id`, a `category`, the user `text`, and an

@@ -9,6 +9,7 @@ future-gated `routing` block) stay the same.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -36,6 +37,63 @@ class IntentGoldenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.cases = load_golden_cases()
+
+    def _assert_case(self, case: dict):
+        expect = case["expect"]
+        result = classify_case(self.classifier, case)
+        self.assertEqual(
+            result.needs_search,
+            expect["needs_search"],
+            f"needs_search mismatch for {case['text']!r} -> {result}",
+        )
+        if "intent" in expect:
+            self.assertEqual(
+                result.intent,
+                expect["intent"],
+                f"intent mismatch for {case['text']!r} -> {result}",
+            )
+        if "suggested_tool" in expect:
+            self.assertEqual(
+                result.suggested_tool,
+                expect["suggested_tool"],
+                f"suggested_tool mismatch for {case['text']!r} -> {result}",
+            )
+        if expect["needs_search"]:
+            self.assertIsNotNone(result.search_query)
+            if "search_query" in expect:
+                self.assertEqual(
+                    result.search_query,
+                    expect["search_query"],
+                    f"search_query mismatch for {case['text']!r} -> {result}",
+                )
+            for needle in expect.get("search_query_contains", []):
+                self.assertIn(
+                    needle.lower(),
+                    (result.search_query or "").lower(),
+                    f"search_query for {case['text']!r} missing {needle!r}: "
+                    f"{result.search_query!r}",
+                )
+        else:
+            self.assertIsNone(
+                result.search_query,
+                f"exempt case {case['text']!r} should not produce a query",
+            )
+
+        routing = case.get("routing")
+        if routing and getattr(
+                self.classifier, "supports_tool_routing", False):
+            self.assertEqual(
+                result.suggested_tool,
+                routing["tool"],
+                f"routing tool mismatch for {case['text']!r} -> {result}",
+            )
+            hint = (result.prompt_hint or "").lower()
+            self.assertIn(
+                routing["prompt_hint_contains"].lower(),
+                hint,
+                f"routing prompt_hint for {case['text']!r} missing "
+                f"{routing['prompt_hint_contains']!r}: {result.prompt_hint!r}",
+            )
 
     def test_golden_dataset_is_well_formed(self):
         self.assertGreater(len(self.cases), 0, "golden set is empty")
@@ -65,65 +123,6 @@ class IntentGoldenTests(unittest.TestCase):
                     self.assertIsInstance(
                         routing.get("prompt_hint_contains"), str)
 
-    def test_golden_prompts(self):
-        for case in self.cases:
-            with self.subTest(case=case["id"]):
-                expect = case["expect"]
-                result = classify_case(self.classifier, case)
-                self.assertEqual(
-                    result.needs_search,
-                    expect["needs_search"],
-                    f"needs_search mismatch for {case['text']!r} -> {result}",
-                )
-                if "intent" in expect:
-                    self.assertEqual(
-                        result.intent,
-                        expect["intent"],
-                        f"intent mismatch for {case['text']!r} -> {result}",
-                    )
-                if "suggested_tool" in expect:
-                    self.assertEqual(
-                        result.suggested_tool,
-                        expect["suggested_tool"],
-                        f"suggested_tool mismatch for {case['text']!r} -> {result}",
-                    )
-                if expect["needs_search"]:
-                    self.assertIsNotNone(result.search_query)
-                    if "search_query" in expect:
-                        self.assertEqual(
-                            result.search_query,
-                            expect["search_query"],
-                            f"search_query mismatch for {case['text']!r} -> {result}",
-                        )
-                    for needle in expect.get("search_query_contains", []):
-                        self.assertIn(
-                            needle.lower(),
-                            (result.search_query or "").lower(),
-                            f"search_query for {case['text']!r} missing {needle!r}: "
-                            f"{result.search_query!r}",
-                        )
-                else:
-                    self.assertIsNone(
-                        result.search_query,
-                        f"exempt case {case['text']!r} should not produce a query",
-                    )
-
-                routing = case.get("routing")
-                if routing and getattr(
-                        self.classifier, "supports_tool_routing", False):
-                    self.assertEqual(
-                        result.suggested_tool,
-                        routing["tool"],
-                        f"routing tool mismatch for {case['text']!r} -> {result}",
-                    )
-                    hint = (result.prompt_hint or "").lower()
-                    self.assertIn(
-                        routing["prompt_hint_contains"].lower(),
-                        hint,
-                        f"routing prompt_hint for {case['text']!r} missing "
-                        f"{routing['prompt_hint_contains']!r}: {result.prompt_hint!r}",
-                    )
-
     def test_tool_routing_cases_are_tracked(self):
         routing_cases = [c for c in self.cases if "routing" in c]
         self.assertGreater(
@@ -135,6 +134,24 @@ class IntentGoldenTests(unittest.TestCase):
                 f"{type(self.classifier).__name__} has "
                 f"supports_tool_routing=False (expectations enforced once a "
                 f"routing classifier is wired in)")
+
+
+def _make_golden_case_test(case: dict):
+    """One unittest method per labelled prompt, so the runner count matches
+    the dataset size and failures name the exact case id."""
+
+    def test(self: IntentGoldenTests):
+        self._assert_case(case)
+
+    slug = re.sub(r"[^0-9A-Za-z_]+", "_", case["id"])
+    test.__name__ = f"test_golden_{slug}"
+    test.__doc__ = f"[{case['category']}] {case['text']}"
+    return test
+
+
+for _case in load_golden_cases():
+    _test = _make_golden_case_test(_case)
+    setattr(IntentGoldenTests, _test.__name__, _test)
 
 
 if __name__ == "__main__":
