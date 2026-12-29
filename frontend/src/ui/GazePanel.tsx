@@ -120,10 +120,10 @@ export default function GazePanel({ cfg, mode, onChange, onReset }: Props) {
         />
         <span className="gaze-val">{cfg.speechNodGap.toFixed(1)}s</span>
       </label>
-      <label className="gaze-row" title="How much louder than the recent average a moment must be to act, in standard deviations — lower = more sensitive (more actions), higher = fewer.">
+      <label className="gaze-row" title="How much louder than the recent average a moment must be to act, in standard deviations — lower = more sensitive (more actions). At very low values the absolute-jump floor becomes the real gate, and the gap/cap throttling keeps it from firing constantly.">
         <span>Action trigger</span>
         <input
-          type="range" min={1.2} max={5} step={0.1} value={cfg.speechNodTrigger}
+          type="range" min={0.1} max={5} step={0.1} value={cfg.speechNodTrigger}
           onChange={(e) => set({ speechNodTrigger: Number(e.target.value) })}
         />
         <span className="gaze-val">{cfg.speechNodTrigger.toFixed(1)}σ</span>

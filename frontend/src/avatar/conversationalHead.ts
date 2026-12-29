@@ -53,7 +53,7 @@ const ENV_ATTACK = 25, ENV_RELEASE = 8; // envelope smoothing (per s): emphasis 
 const PAUSE_SETTLE = 0.3;     // s of silence before settling back to baseline
 const BASELINE_N = 96;        // envelope samples in the rolling baseline (~1.6 s @ 60 fps)
 const BASELINE_SKIP = 10;     // newest samples excluded — a spike must not raise its own bar
-const EMPH_Z_RANGE = [1.2, 5] as const;
+const EMPH_Z_RANGE = [0.1, 5] as const;
 // …the sensitivity itself is user-tunable (Nod trigger, Gaze panel — how
 // many standard-deviations-above-average a moment must be; lower = more
 // nods, higher = fewer). The absolute jump below stays internal: it is the
@@ -149,6 +149,10 @@ export class ConversationalHead {
   private pulseYaw = 0;    // + its garnish; rotate is yaw; lean is roll
   private pulseRoll = 0;
   private lastAction = -1e9;
+  // HUD diagnostics: the last action's axis + peak amplitude (persist past
+  // the pulse so gaps are visible on the HUD line).
+  private lastAxis: "nod" | "rotate" | "lean" = "nod";
+  private lastPeak = 0;
 
   // the action mix (weights, normalized; nod-only until configured —
   // the app always passes the full GazeConfig triple)
@@ -205,6 +209,21 @@ export class ConversationalHead {
   /** Last applied rotation (degrees, post-gain, post-clamp). */
   get lastOutput(): { yaw: number; pitch: number; roll: number } {
     return { yaw: this.outYaw, pitch: this.outPitch, roll: this.outRoll };
+  }
+
+  /** HUD diagnostic: the current/last head action + the loudness envelope.
+   *  Shows what the layer is doing and how long since the last event —
+   *  the gap-diagnosis line for sittings. */
+  get headLabel(): string {
+    if (this.pulseT >= 0) {
+      return `${this.lastAxis} ${this.lastPeak.toFixed(1)}°`;
+    }
+    const since = this.t - this.lastAction;
+    if (this.lastAction > -1e8 && since < 15) {
+      return `${this.lastAxis} ${this.lastPeak.toFixed(1)}° · ${since.toFixed(1)}s ago`;
+    }
+    if (this.env > SILENCE_FLOOR) return `env ${this.env.toFixed(2)} · waiting`;
+    return "—";
   }
 
   setConfig(cfg: Partial<SpeechHeadConfig>): void {
@@ -280,10 +299,12 @@ export class ConversationalHead {
         this.nodTimes.push(this.t);
         if (this.nodTimes.length > 32) this.nodTimes.shift();
         // The loudness jump maps proportionally onto the user-tunable
-        // ceiling: a barely-emphasized syllable acts at a quarter of it, a
-        // strong one the full amount.
+        // ceiling: a barely-emphasized syllable acts at 40% of it, a
+        // strong one the full amount. (AVA-31 sitting: the old 25% floor
+        // produced ~1.25° actions at the default max — invisible; 40%
+        // keeps even the weakest emphasis clearly visible at 2°.)
         const zf = clamp((z - this.emphZ) / 3.5, 0, 1);
-        this.fireAction(this.nodMax * (0.25 + 0.75 * zf));
+        this.fireAction(this.nodMax * (0.40 + 0.60 * zf));
       }
     }
 
@@ -367,11 +388,15 @@ export class ConversationalHead {
     if (r < this.mixNod) {
       this.pulsePitch = -amp;
       this.pulseYaw = side * Math.min(amp * (0.4 + Math.random() * 0.35), NOD_SIDE_MAX);
+      this.lastAxis = "nod";
     } else if (r < this.mixNod + this.mixRot) {
       this.pulseYaw = side * amp;
+      this.lastAxis = "rotate";
     } else {
       this.pulseRoll = side * amp;
+      this.lastAxis = "lean";
     }
+    this.lastPeak = amp;
   }
 
   /** Rotate a bone in WORLD space, additively over whatever the mixer wrote

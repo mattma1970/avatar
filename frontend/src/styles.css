@@ -183,7 +183,7 @@ body {
 .face-hud-mount {
   position: absolute;
   top: 52px;
-  right: 16px;
+  left: 16px;
   z-index: 10;
   pointer-events: none;
 }
@@ -421,6 +421,33 @@ body {
   font-size: 12px;
   color: #d1d5db;
   z-index: 20;
+}
+
+/* Segmented panel selector (None / Tune / Head Control) — one at a time */
+.panel-group {
+  display: inline-flex;
+  border: 1px solid #ffffff1a;
+  border-radius: 6px;
+  overflow: hidden;
+  margin-left: 8px;
+}
+.panel-btn {
+  background: transparent;
+  border: none;
+  border-right: 1px solid #ffffff0d;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: #9ca3af;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.15s, color 0.15s;
+}
+.panel-btn:last-child { border-right: none; }
+.panel-btn:hover { color: #e5e7eb; }
+.panel-btn.active {
+  background: #2563eb2e;
+  color: #e5e7eb;
+  font-weight: 600;
 }
 .gaze-head {
   display: flex;

@@ -83,7 +83,9 @@ export default function App() {
   const [actor, setActor] = useState(() => recall("character.actor") || "");
   // Actor tuning panel: slider overlay on top of the selected preset.
   const [panelCatalog, setPanelCatalog] = useState<PanelCatalog | null>(null);
-  const [showPanel, setShowPanel] = useState(true);
+  /** Which settings panel is open: none / tune (face dials) / head (Head
+   *  Control). A radio group — only one can be visible at a time. */
+  const [activePanel, setActivePanel] = useState<"none" | "tune" | "head">("none");
   const [faceValues, setFaceValues] = useState<Record<string, number>>({});
   const [bsValues, setBsValues] = useState<Record<string, number>>({});
   const [panelDirty, setPanelDirty] = useState(false);
@@ -96,7 +98,6 @@ export default function App() {
   const gazeCfgRef = useRef(gazeCfg);
   const gazeKeyRef = useRef("");
   const [gazeMode, setGazeMode] = useState<GazeMode | null>(null);
-  const [showGaze, setShowGaze] = useState(false);
 
   useEffect(() => {
     const key = `character.gaze:${characterKind}:${glbUrl || ""}`;
@@ -166,7 +167,7 @@ export default function App() {
       const buf = faceBuffer.current;
       hudRef.current?.update(
         t, buf.length, buf.length ? buf[buf.length - 1].tMs : null, w,
-        avatar.bodyPhaseLabel);
+        avatar.bodyPhaseLabel, avatar.headPhaseLabel);
       avatar.update(dt, elapsed);
     });
 
@@ -438,6 +439,14 @@ export default function App() {
         // flipped the avatar to "idle" while later sentences were still
         // playing — bored gestures fired mid-speech.
         replyAudioDoneRef.current = false;
+        // Safety net (AVA-31 sitting): a sentence arriving means an
+        // utterance is ACTIVE — if the status was wrongly retired to
+        // "idle" (the isActive bug in onEnd/onError), correct it NOW so
+        // the gesture clock stops counting during speech.
+        if (statusRef.current === "idle") {
+          console.info("[status] idle -> thinking (sentence arrived; safety net)");
+          setStatus("thinking");
+        }
         void ensurePlayer().enqueue(b64, durMs);
       },
       onFace: (utt, tMs, w) => {
@@ -459,23 +468,29 @@ export default function App() {
       onEnd: (utt) => {
         if (utt !== uttRef.current) return; // stale utterance (barge-in)
         console.info(`[avatar] utterance ${utt} complete — ${faceBuffer.current.length} face frames buffered`);
-        // Server finished the utterance. Return to idle only when the
-        // audio has fully drained too (every accepted sentence finished,
-        // nothing decoding — isDrained) or never came: the player's
-        // onEnded handles the drain, this is the no-audio path.
+        // Server finished the utterance. Return to idle ONLY when the
+        // player's own accounting says everything is done: every accepted
+        // sentence finished playing AND nothing is decoding (isDrained).
+        // NB: the old !isActive check was WRONG — onBegin's cancel resets
+        // utteranceStartCtx to -1, making isActive false during the first
+        // sentence's decode window. If end arrived then (which it does
+        // right after the last sentence message), the status retired from
+        // "thinking" to "idle" while the sentence was still decoding,
+        // and the character spoke with the status stuck at "idle" —
+        // bored gestures fired mid-speech.
         replyServerDoneRef.current = true;
-        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
-          retireSpeaking("server end; no audio pending");
+        if (!playerRef.current || playerRef.current.isDrained) {
+          retireSpeaking("server end; audio fully drained");
         }
       },
       onError: (m) => {
         setError(m);
-        // No more sentences are coming. If audio is still playing, the
-        // drain retires the status when it finishes; otherwise (and only
-        // from a reply-active status) return to idle now.
+        // No more sentences are coming. Retire only when the player's
+        // accounting says everything is done (same fix as onEnd: the
+        // isActive check was wrong after onBegin's cancel).
         replyServerDoneRef.current = true;
-        if (!playerRef.current?.isActive || playerRef.current?.isDrained) {
-          retireSpeaking("error");
+        if (!playerRef.current || playerRef.current.isDrained) {
+          retireSpeaking("error; audio fully drained");
         }
       },
     });
@@ -671,7 +686,7 @@ export default function App() {
         <span className="pill" style={{ background: meta.color }}>{meta.label}</span>
         <span className={`dot ${connected ? "on" : "off"}`} title={connected ? "connected" : "disconnected"} />
         {ttfaMs !== null && <span className="ttfa">TTFA {ttfaMs} ms</span>}
-        <label className="hud-toggle" title="Face debug HUD: playhead + top blendshape weights">
+        <label className="hud-toggle" title="Face debug HUD: playhead + top blendshape weights + head action">
           <input
             type="checkbox"
             checked={showHud}
@@ -679,14 +694,24 @@ export default function App() {
           />
           HUD
         </label>
-        <label className="hud-toggle" title="Actor tuning panel: face-param dials + blendshape multipliers (applies from the next sentence)">
-          <input
-            type="checkbox"
-            checked={showPanel}
-            onChange={(e) => setShowPanel(e.target.checked)}
-          />
-          Tune
-        </label>
+        <div className="panel-group" role="radiogroup" aria-label="Settings panel">
+          {(["none", "tune", "head"] as const).map((p) => (
+            <button
+              key={p}
+              role="radio"
+              aria-checked={activePanel === p}
+              className={`panel-btn ${activePanel === p ? "active" : ""}`}
+              title={p === "none"
+                ? "Close all settings panels"
+                : p === "tune"
+                  ? "Actor tuning panel: face-param dials + blendshape multipliers (applies from the next sentence)"
+                  : "Head control: eye contact + resting head/eye offsets + conversational head motion (speech-driven nods/drift)"}
+              onClick={() => setActivePanel(p)}
+            >
+              {p === "none" ? "None" : p === "tune" ? "Tune" : "Head Control"}
+            </button>
+          ))}
+        </div>
         <button
           className="recenter"
           title="Reset the view to the default head framing (double-click the viewport does the same)"
@@ -694,19 +719,11 @@ export default function App() {
         >
           ⌖ Recenter
         </button>
-        <label className="hud-toggle" title="Head control: eye contact + resting head/eye offsets + conversational head motion (speech-driven nods/drift)">
-          <input
-            type="checkbox"
-            checked={showGaze}
-            onChange={(e) => setShowGaze(e.target.checked)}
-          />
-          Head Control
-        </label>
       </div>
 
       {showHud && <div ref={hudMountRef} className="face-hud-mount" />}
 
-      {showGaze && (
+      {activePanel === "head" && (
         <GazePanel
           cfg={gazeCfg}
           mode={gazeMode}
@@ -731,7 +748,7 @@ export default function App() {
         </div>
       )}
 
-      {showPanel && panelCatalog && (
+      {activePanel === "tune" && panelCatalog && (
         <ActorPanel
           catalog={panelCatalog}
           faceValues={faceValues}
