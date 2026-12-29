@@ -133,11 +133,18 @@ export default function App() {
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
-  // Web search activity indicator (AVA-23): shows when the avatar is
-  // searching, and confirms when results are found.
-  const [searchActivity, setSearchActivity] = useState<
-    { query: string; status: "searching" | "complete"; count?: number } | null
-  >(null);
+  // Web search activity (AVA-23): a transient "searching..." indicator while
+  // the search runs, plus a PERMANENT list of completed searches in the
+  // transcript — each collapsed by default, clickable to expand the results.
+  const [searching, setSearching] = useState<string | null>(null);
+  const [searchEntries, setSearchEntries] = useState<
+    Array<{
+      id: string;
+      query: string;
+      results: Array<{ title: string; url: string; snippet: string }>;
+      expanded: boolean;
+    }>
+  >([]);
   const recogRef = useRef<SpeechRecognitionLike | null>(null);
   // Hold-to-capture push-to-talk: while the button is held we only
   // ACCUMULATE transcript; the chat message is sent once, on release, so
@@ -478,17 +485,21 @@ export default function App() {
         }
       },
       onSearch: (status, query, results) => {
-        // Show the search activity in the chat — the user needs to know
-        // the avatar is looking something up (AVA-23).
+        // Show search activity in the chat (AVA-23): a transient spinner
+        // while searching, then a PERMANENT collapsed entry with the
+        // results — click to expand details.
         if (status === "searching") {
-          setSearchActivity({ query, status });
+          setSearching(query);
         } else if (status === "complete") {
-          setSearchActivity({ query, status, count: results.length });
-          // Clear after a beat so the "found N results" confirmation
-          // is visible but doesn't linger
-          window.setTimeout(() => setSearchActivity(null), 3000);
+          setSearching(null);
+          setSearchEntries((prev) => [...prev, {
+            id: `search-${Date.now()}`,
+            query,
+            results,
+            expanded: false,
+          }]);
         } else {
-          setSearchActivity(null);
+          setSearching(null);
         }
       },
       onAgentText: (utt, text) => {
@@ -777,26 +788,61 @@ export default function App() {
               {e.text}
             </div>
           ))}
-          {searchActivity && (
+          {searching && (
             <div className="t-entry search-activity">
-              {searchActivity.status === "searching" ? (
-                <>
-                  <span className="search-icon" aria-hidden>🔍</span>
-                  <span className="search-text">
-                    Searching the web for <em>{searchActivity.query.slice(0, 60)}</em>…
-                  </span>
-                  <span className="search-spinner" aria-label="searching" />
-                </>
-              ) : (
-                <>
-                  <span className="search-icon" aria-hidden>✓</span>
-                  <span className="search-text">
-                    Found {searchActivity.count ?? 0} result{searchActivity.count === 1 ? "" : "s"}
-                  </span>
-                </>
-              )}
+              <span className="search-icon" aria-hidden>🔍</span>
+              <span className="search-text">
+                Searching the web for <em>{searching.slice(0, 60)}</em>…
+              </span>
+              <span className="search-spinner" aria-label="searching" />
             </div>
           )}
+          {searchEntries.map((entry) => (
+            <div
+              key={entry.id}
+              className={`t-entry search-result ${entry.expanded ? "expanded" : ""}`}
+              onClick={() => setSearchEntries((prev) =>
+                prev.map((e) => e.id === entry.id ? { ...e, expanded: !e.expanded } : e))}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  setSearchEntries((prev) =>
+                    prev.map((s) => s.id === entry.id ? { ...s, expanded: !s.expanded } : s));
+                }
+              }}
+            >
+              <div className="search-result-header">
+                <span className="search-icon" aria-hidden>🔍</span>
+                <span className="search-text">
+                  Searched for <em>{entry.query.slice(0, 60)}</em>
+                  <span className="search-count">
+                    {" "}· {entry.results.length} result{entry.results.length === 1 ? "" : "s"}
+                  </span>
+                </span>
+                <span className="search-toggle" aria-hidden>
+                  {entry.expanded ? "▾" : "▸"}
+                </span>
+              </div>
+              {entry.expanded && (
+                <div className="search-result-list">
+                  {entry.results.map((r, i) => (
+                    <div key={i} className="search-result-item">
+                      <a
+                        href={r.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {r.title || r.url}
+                      </a>
+                      {r.snippet && <p>{r.snippet}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
           {interim && (
             <div className="t-entry user interim">
               <span className="t-who">You</span>{interim}…
