@@ -29,3 +29,9 @@ soundfile>=0.12
 # Audio2Face-3D NIM gRPC client (compiled protos wheel + runtime)
 grpcio
 ./proto/wheels/nvidia_ace-1.2.0-py3-none-any.whl
+
+# Book RAG (AVA-35): qdrant-client is pinned to the Qdrant server version
+# in docker-compose.yml (v1.21.0) — wire/storage compatibility. python-docx
+# for .docx ingestion (pure Python + lxml wheels; no system deps).
+qdrant-client==1.21.0
+python-docx>=1.1

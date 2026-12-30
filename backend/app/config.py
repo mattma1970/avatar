@@ -73,6 +73,16 @@ class Settings:
     decision_model_url: str = os.getenv("DECISION_MODEL_URL", "").rstrip("/")
     decision_model_timeout_s: float = float(
         os.getenv("DECISION_MODEL_TIMEOUT_S", "2"))
+    # Book RAG (AVA-35): hybrid retrieval over ingested books. The compose
+    # stack runs `qdrant` (vector store) and `ollama` (CPU embeddings);
+    # RAG_QDRANT_URL / RAG_EMBED_URL point at them. RAG_EMBED_URL accepts
+    # any Ollama endpoint (e.g. a host instance exposed on the network).
+    # RAG_DATA_DIR holds per-book ingest artifacts (gitignored ./data).
+    rag_qdrant_url: str = os.getenv("RAG_QDRANT_URL", "http://localhost:6333")
+    rag_embed_url: str = os.getenv("RAG_EMBED_URL", "http://localhost:11434")
+    rag_embed_model: str = os.getenv("RAG_EMBED_MODEL", "nomic-embed-text")
+    rag_top_k: int = int(os.getenv("RAG_TOP_K", "5"))
+    rag_data_dir: str = os.getenv("RAG_DATA_DIR", "./data")
     sample_rate: int = int(os.getenv("SAMPLE_RATE", "24000"))
     face_fps: int = int(os.getenv("FACE_FPS", "30"))
     # If the configured face source fails, fall back to the rule-based source
