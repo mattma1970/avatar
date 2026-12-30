@@ -205,6 +205,27 @@ class WsSession:
                         slug)
         return entry
 
+    @staticmethod
+    def _book_state_context(book_entry: dict) -> str:
+        """Routing context line for the decision model on a book-bound
+        turn (AVA-44).
+
+        Tells the model which book is selected so the source-material
+        question ("does this message ask for content from the selected
+        book?") and the tool catalog resolve short metadata questions
+        ("Who wrote", "who is the author of this book") to book_search.
+        The line deliberately omits the author: the answer must come
+        from retrieval, not the state.
+        """
+        title = str(book_entry.get("title") or book_entry.get("slug")
+                    or "the selected book")
+        return (
+            f"The user has selected the book '{title}' to discuss. "
+            f"Questions about the book — including its author, title, "
+            f"contents, teachings, stories, or concepts — are about the "
+            f"selected book and require a search inside the book."
+        )
+
     def _turn_tools(self, book_entry: dict | None) -> ToolRegistry:
         """Tool registry for one chat turn (AVA-38).
 
@@ -250,16 +271,28 @@ class WsSession:
 
         book_entry = self._resolve_book(book)
         tools = self._turn_tools(book_entry)
+        book_title = (
+            str(book_entry.get("title") or book_entry.get("slug"))
+            if book_entry else None)
         # Tool routing (AVA-32): INTENT_CLASSIFIER selects the decision
         # model (default) or the regex classifier; the classifier holds
         # THIS turn's registry so its choice list always matches the
-        # registered tools.
+        # registered tools (book_search on book turns, web_search on web
+        # turns). Book turns are source-bound (AVA-44): the decision
+        # model gates on the source-material question (does this turn
+        # ask for content from the selected book?) instead of the
+        # follow-up/new-info pair, and the selected-book context rides
+        # in the state so short author/title questions read as book
+        # questions.
         self.agent = AgentLoop(
             self.llm, tools,
             classifier=build_intent_classifier(
                 settings.intent_classifier, tools,
                 decision_model_url=settings.decision_model_url,
-                timeout_s=settings.decision_model_timeout_s))
+                timeout_s=settings.decision_model_timeout_s,
+                state_context=(self._book_state_context(book_entry)
+                               if book_entry else ""),
+                source_bound=book_entry is not None))
 
         trace = AgentTrace(utt_id)
         trace.emit("turn_start", kind="chat", user_text=user_text,
@@ -268,12 +301,15 @@ class WsSession:
                    history_messages=len(self._history))
         self._history.append({"role": "user", "content": user_text})
         persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
-        # A book selection replaces web search: don't advertise web
-        # search capability the turn can't use.
+        # A book selection replaces web search: use the book_search
+        # prompt stack naming the selected book (AVA-44) instead of
+        # advertising web_search instructions for a tool that is not
+        # registered.
         system_messages = build_system_messages(
             persona,
             search_available=bool(settings.firecrawl_api_key)
-            and book_entry is None)
+            and book_entry is None,
+            book_title=book_title)
         if self._last_search:
             system_messages.append({
                 "role": "system",

@@ -157,6 +157,19 @@ Re-ingesting the same title replaces that book's collection and manifest
 entry. `GET /books` (and `app.rag.books.list_books()`) enumerates the
 catalog — slug, title, chunk count, ingest time, embedding model.
 
+Selecting a book in the UI switches the chat's knowledge source to that
+book: only `book_search` (bound to its Qdrant collection) is registered
+for the turn, and the decision model gates on a purpose-built question —
+*does this message ask for content from the selected book?* — so
+questions about the book (fresh or mid-conversation, including author
+and title metadata, and elaborations like "tell me more") route to
+`book_search` and stay excerpt-grounded, while small talk, conversation
+follow-ups, and off-book questions stay direct answers. The book prompt
+stack frames answers as coming from the selected book. Short metadata
+questions ("Who wrote", "what is the title of this book?") are expanded
+with the bound book title before retrieval so the title page / About the
+Author chunk surfaces first; content questions are unchanged.
+
 ## Protocol
 
 WebSocket `/ws`, JSON text frames:
@@ -166,7 +179,7 @@ WebSocket `/ws`, JSON text frames:
 | Dir | Type | Payload |
 |---|---|---|
 | C→S | `speak` | `{text, utt_id?, voice?, style?, face_params?, bs_multipliers?}` — voice = Kokoro pack id (`GET /voices`), style = A2F motion preset (`GET /styles`); `face_params`/`bs_multipliers` = tuning-panel slider overlay (clamped to the `GET /styles` control catalog, applied from the next sentence; absent = preset only). Unknown ids/keys are dropped with a server-side warning |
-| C→S | `chat` | same fields as `speak`, plus optional per-request `thinking: true\|false`, or a leading `/thinking` / `/nothinking` directive in `text` (stripped before routing/history), and optional `book` (slug from `GET /books` — the turn serves `book_search` bound to that book **instead of** `web_search`; unknown slugs are ignored with a server-side warning) — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating. `thinking` is forwarded to llama.cpp as `chat_template_kwargs.enable_thinking`; it only changes behavior on models whose chat template has a thinking switch (the default LFM2-8B-A1B has none) |
+| C→S | `chat` | same fields as `speak`, plus optional per-request `thinking: true\|false`, or a leading `/thinking` / `/nothinking` directive in `text` (stripped before routing/history), and optional `book` (slug from `GET /books` — the turn serves `book_search` bound to that book **instead of** `web_search`; the decision model gates on whether the message asks for content from the selected book, so book questions route to `book_search` while small talk stays direct; unknown slugs are ignored with a server-side warning) — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating. `thinking` is forwarded to llama.cpp as `chat_template_kwargs.enable_thinking`; it only changes behavior on models whose chat template has a thinking switch (the default LFM2-8B-A1B has none) |
 | C→S | `cancel` | barge-in |
 | S→C | `begin` | `{utt_id, sample_rate, shapes: ARKit52}` |
 | S→C | `sentence` | `{utt_id, index, duration_ms, audio_b64}` (WAV, 16-bit PCM mono) |

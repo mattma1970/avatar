@@ -44,7 +44,8 @@ class FakeLLM:
 
     async def stream_events(self, messages, tools=None, trace=None,
                             call_id="", tool_choice=None, **kwargs):
-        self.calls.append({"messages": list(messages), "tools": tools})
+        self.calls.append({"messages": list(messages), "tools": tools,
+                           "tool_choice": tool_choice})
         events = self.responses.pop(0)
         for event in events:
             yield event
@@ -128,6 +129,36 @@ class BookSearchToolTests(unittest.IsolatedAsyncioTestCase):
                                   "query": "what is the book?",
                                   "chunks": chunks})
 
+    async def test_metadata_question_is_augmented_with_the_book_title(self):
+        # AVA-44: forced book turns run book_search with the user's words
+        # (or the LLM's short query) — "Who wrote" must still retrieve the
+        # title page, so metadata questions name the bound book. Content
+        # questions are not diluted by the title.
+        seen = []
+
+        class S:
+            async def search(self, query):
+                seen.append(query)
+                return [{"heading_path": "", "chunk_index": 0,
+                         "text": "Lenorë Lambert", "score": 1.0}]
+
+        tool = BookSearch("The Buddha for Modern Minds", "book_x", "/x",
+                          searcher=S())
+        result = await tool.execute({"query": "Who wrote"})
+        await tool.execute({"query": "who is the author of this book"})
+        await tool.execute({"query": "What is the title of this book?"})
+        await tool.execute({"query": "Who wrote The Buddha for Modern Minds"})
+        await tool.execute({"query": "What does the book say about attachment?"})
+
+        self.assertEqual(seen, [
+            "Who wrote The Buddha for Modern Minds",
+            "who is the author of this book The Buddha for Modern Minds",
+            "What is the title of this book? The Buddha for Modern Minds",
+            "Who wrote The Buddha for Modern Minds",
+            "What does the book say about attachment?",
+        ])
+        self.assertEqual(result["query"], seen[0])
+
     async def test_parameters_expose_query_only(self):
         tool = BookSearch("B", "book_b", "/x")
         self.assertEqual(tool.name, "book_search")
@@ -135,8 +166,10 @@ class BookSearchToolTests(unittest.IsolatedAsyncioTestCase):
                          {"query": tool.parameters["properties"]["query"]})
         self.assertEqual(tool.parameters["required"], ["query"])
         self.assertFalse(tool.parameters["additionalProperties"])
-        # Description names the bound book (routing catalog needs it)
+        # Description names the bound book and covers author/metadata
+        # questions (routing catalog needs both — AVA-44).
         self.assertIn("B", tool.description)
+        self.assertIn("author", tool.description)
 
     async def test_empty_query_raises_tool_failure(self):
         tool = BookSearch("B", "book_b", "/x", searcher=mock.AsyncMock())

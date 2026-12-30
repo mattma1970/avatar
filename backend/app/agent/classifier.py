@@ -575,8 +575,8 @@ class DecisionModelClassifier(IntentClassifier):
         "not to search, use no tool."
     )
 
-    # Conversation-awareness gate, evaluated in the same forward pass.
-    # Canonical noul polarity: the probability IS P(follow-up). Tuned on
+    # Relatedness gate, evaluated in the same forward pass. Canonical
+    # noul polarity: the probability IS P(follow-up). Tuned on
     # d1-3B (the compose default); d1-omni-600M answers this phrasing
     # with inverted polarity and needs the "stands alone" variant —
     # see the AVA-32 eval comment before swapping models.
@@ -628,13 +628,63 @@ class DecisionModelClassifier(IntentClassifier):
         "Conversation with a voice assistant (route the FINAL user "
         "message):")
 
+    # Source-bound turns (a knowledge source is selected, e.g. a book)
+    # do not use the follow-up/new-info gate: d1-3B cannot separate a
+    # new question about the source's content from a conversational
+    # follow-up about the previous answer (AVA-44 live finding: after
+    # "Who wrote", "What does the book say about attachment?" scores
+    # fu 0.76 / ni 0.59 and is gated to an ungrounded memory answer).
+    # Instead ONE purpose-built noul asks exactly the question that
+    # matters: does this message ask for content from the selected
+    # source? It is asked ALONE — adding the tool choice to the same
+    # forward pass measurably inflates the score (coupling). Measured
+    # on d1-3B (deterministic per payload): content requests (fresh,
+    # indirect, elaboration) score 0.77-0.98; pure conversation
+    # (clarify, restate, social, off-source) scores 0.05-0.68. The gap
+    # sits at 0.68-0.77; 0.72 splits it. Known limitation: after an
+    # answer steeped in source content, courtesy turns ("thanks") can
+    # score into the 0.9s and search once — the error errs toward
+    # searching (a spurious bubble) rather than toward an ungrounded
+    # answer, the safe direction for source grounding.
+    SOURCE_MATERIAL_THRESHOLD = 0.72
+
+    _SOURCE_MATERIAL_INSTRUCTIONS = (
+        "Does the final user message ask for content or information "
+        "from the selected book - its teachings, concepts, stories, "
+        "chapters, author, title, or any topic the book covers? "
+        "Include short questions, indirect questions, and follow-up "
+        "questions about the book's subject, and requests for more "
+        "depth or detail on a topic from the book (e.g. 'what does "
+        "the book say about attachment?', 'who wrote', 'what is the "
+        "first noble truth?', 'tell me more about that chapter'). "
+        "Answer no for messages about the conversation itself "
+        "(clarifications of the previous answer such as 'why is "
+        "that?', 'what does that mean?', 'summarize that', 'what are "
+        "your sources?', 'what about the second one?'), greetings, "
+        "thanks, and casual chat that ask nothing from the book, "
+        "questions about other subjects the book does not cover, and "
+        "creative, math, or opinion requests."
+    )
+
     def __init__(self, url: str, tools: ToolRegistry,
                  timeout_s: float = 2.0,
-                 transport: httpx.AsyncBaseTransport | None = None):
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 state_context: str = "",
+                 source_bound: bool = False):
         self.url = (url or "").rstrip("/")
         self.tools = tools
         self.timeout_s = timeout_s
         self.transport = transport
+        # Optional per-turn routing context placed ahead of the
+        # conversation in the state string (AVA-44: the selected book on
+        # book-bound turns, so short author/title questions resolve to
+        # book_search instead of "none"). Empty on web turns.
+        self.state_context = (state_context or "").strip()
+        # Source-bound turn (AVA-44): a knowledge source (e.g. a book)
+        # is selected — the turn's only retrieval tool is bound to it
+        # and routing uses the source-material question instead of the
+        # follow-up/new-info gate.
+        self.source_bound = bool(source_bound)
 
     async def classify(self, text: str, messages: list[dict]) -> IntentResult:
         user_text = (text or "").strip()
@@ -648,24 +698,32 @@ class DecisionModelClassifier(IntentClassifier):
                 source="decision_model")
 
         payload = {
-            "state": self._build_state(user_text, messages),
+            "state": self._build_state(
+                user_text, messages, context=self.state_context),
             "questions": {
-                "follow_up": {
-                    "type": "noul",
-                    "instructions": self._FOLLOW_UP_INSTRUCTIONS,
-                },
-                "new_info": {
-                    "type": "noul",
-                    "instructions": self._NEW_INFORMATION_INSTRUCTIONS,
-                },
-                "tool": {
+                **(
+                    {"material": {
+                        "type": "noul",
+                        "instructions": self._SOURCE_MATERIAL_INSTRUCTIONS,
+                    }} if self.source_bound else {
+                        "follow_up": {
+                            "type": "noul",
+                            "instructions": self._FOLLOW_UP_INSTRUCTIONS,
+                        },
+                        "new_info": {
+                            "type": "noul",
+                            "instructions":
+                                self._NEW_INFORMATION_INSTRUCTIONS,
+                        },
+                }),
+                **({} if self.source_bound else {"tool": {
                     "type": "choice",
                     "instructions": self._QUESTION_INSTRUCTIONS,
                     "criteria": {
                         **catalog,
                         self.NO_TOOL: self._NO_TOOL_DESCRIPTION,
                     },
-                },
+                }}),
             },
         }
         try:
@@ -677,12 +735,39 @@ class DecisionModelClassifier(IntentClassifier):
                 self.url, exc)
             return _unavailable_result()
 
-        # Conversation-awareness first: a message that only points back
-        # at the previous answer ("why is that?", "summarize that") is
-        # answered from the conversation — no tool. A message that ALSO
-        # asks for new data ("how has that share price performed over
-        # the last two months?") still gets the tool: the chat model
-        # must not fill the gap from memory.
+        # Source-bound turn (AVA-44): one question decides — does this
+        # message ask for content from the selected source? The turn's
+        # registry holds exactly one retrieval tool (bound to the
+        # source), so no tool choice is needed; asking one in the same
+        # forward pass measurably inflates the material score, and a
+        # single candidate adds nothing. Below the threshold the turn
+        # is conversational or off-source — a direct answer, no
+        # retrieval. Errors err toward searching (a spurious bubble)
+        # rather than toward an ungrounded memory answer about the
+        # source.
+        if self.source_bound:
+            material = answers["material"]
+            tool = next(iter(catalog))
+            if material >= self.SOURCE_MATERIAL_THRESHOLD:
+                return IntentResult(
+                    intent=tool,
+                    needs_search=True,
+                    suggested_tool=tool,
+                    prompt_hint=self._HINT_TEMPLATE.format(tool=tool),
+                    confidence=material,
+                    source="decision_model")
+            return IntentResult(
+                intent=INTENT_EXEMPT,
+                needs_search=False,
+                confidence=material,
+                source="decision_model")
+
+        # Conversation-awareness first (web turns): a message that only
+        # points back at the previous answer ("why is that?",
+        # "summarize that") is answered from the conversation — no
+        # tool. A message that ALSO asks for new data ("how has that
+        # share price performed over the last two months?") still gets
+        # the tool: the chat model must not fill the gap from memory.
         follow_up = answers["follow_up"]
         is_follow_up = follow_up >= self.FOLLOW_UP_THRESHOLD
         if is_follow_up and \
@@ -721,7 +806,12 @@ class DecisionModelClassifier(IntentClassifier):
             source="decision_model")
 
     async def _decide(self, payload: dict) -> dict:
-        """POST /v1/systemone; return {"follow_up": float, "tool": dict}.
+        """POST /v1/systemone; return the gate scores + tool choice.
+
+        Web turns: {"follow_up": float, "new_info": float, "tool": dict}.
+        Source-bound turns: {"material": float} — the payload asks only
+        the material question (no tool choice; the turn's single
+        registered tool runs deterministically).
 
         Raises on any transport/HTTP/shape problem — the caller turns
         every raise into a no-tool turn (AVA-39).
@@ -737,15 +827,24 @@ class DecisionModelClassifier(IntentClassifier):
         answers = body.get("answers") if isinstance(body, dict) else None
         if not isinstance(answers, dict):
             raise ValueError("decision model returned no answers")
-        follow_up_answer = answers.get("follow_up")
-        if not isinstance(follow_up_answer, dict) or \
-                not isinstance(follow_up_answer.get("noul"), (int, float)) \
-                or isinstance(follow_up_answer.get("noul"), bool):
-            raise ValueError("decision model returned no follow-up score")
+
+        def _noul(name: str) -> float:
+            answer = answers.get(name)
+            if not isinstance(answer, dict) or \
+                    not isinstance(answer.get("noul"), (int, float)) or \
+                    isinstance(answer.get("noul"), bool):
+                raise ValueError(
+                    f"decision model returned no {name} score")
+            return float(answer["noul"])
+
+        if "material" in payload["questions"]:
+            return {"material": _noul("material")}
+
         tool_answer = answers.get("tool")
         if not isinstance(tool_answer, dict) or \
                 not isinstance(tool_answer.get("choice"), str):
             raise ValueError("decision model returned no tool choice")
+        follow_up = _noul("follow_up")
         # new_info is tolerated as missing (older servers / degraded
         # payloads): default "asks for nothing new" keeps the follow-up
         # gate meaningful on its own.
@@ -756,7 +855,7 @@ class DecisionModelClassifier(IntentClassifier):
             new_info = float(new_info_answer["noul"])
         else:
             new_info = 0.0
-        return {"follow_up": float(follow_up_answer["noul"]),
+        return {"follow_up": follow_up,
                 "new_info": new_info,
                 "tool": tool_answer}
 
@@ -776,17 +875,21 @@ class DecisionModelClassifier(IntentClassifier):
 
     @classmethod
     def _build_state(cls, user_text: str, messages: list[dict],
-                     max_turns: int = 8) -> str:
+                     max_turns: int = 8, context: str = "") -> str:
         """Compact state for the decision model: recent conversation turns
         (so follow-ups about earlier answers are recognizable) ending with
         the user's latest message. System/tool protocol messages are
-        excluded — only what was actually said."""
+        excluded — only what was actually said. ``context`` (AVA-44) is an
+        optional routing context line (e.g. the selected book) placed ahead
+        of the conversation; empty leaves the state unchanged."""
         turns = [
             m for m in messages[-max_turns:]
             if m.get("role") in ("user", "assistant")
             and isinstance(m.get("content"), str) and m.get("content").strip()
         ]
         lines = [cls._STATE_HEADER]
+        if context and context.strip():
+            lines.append(context.strip())
         for m in turns:
             speaker = "User" if m.get("role") == "user" else "Assistant"
             lines.append(f"{speaker}: {m['content'].strip()}")
@@ -822,6 +925,8 @@ def build_intent_classifier(
         decision_model_url: str = "",
         timeout_s: float = 2.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        state_context: str = "",
+        source_bound: bool = False,
 ) -> IntentClassifier:
     """Build the configured intent classifier.
 
@@ -844,7 +949,9 @@ def build_intent_classifier(
                 "answers directly")
             return NoToolClassifier()
         return DecisionModelClassifier(
-            decision_model_url, tools, timeout_s=timeout_s, transport=transport)
+            decision_model_url, tools, timeout_s=timeout_s,
+            transport=transport, state_context=state_context,
+            source_bound=source_bound)
     log.warning(
         "unknown INTENT_CLASSIFIER %r; turns will route with no tool — "
         "the main LLM answers directly", choice)

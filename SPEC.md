@@ -60,7 +60,7 @@ Client → server:
 
 | type | fields | meaning |
 |---|---|---|
-| `chat` | `text`; optional `voice`, `style`, `face_params`, `bs_multipliers`, `book` | LLM reply, spoken by the avatar. `book` = slug from `GET /books`: the turn serves `book_search` bound to that book instead of `web_search` |
+| `chat` | `text`; optional `voice`, `style`, `face_params`, `bs_multipliers`, `book` | LLM reply, spoken by the avatar. `book` = slug from `GET /books`: the turn serves `book_search` bound to that book instead of `web_search`; book turns register only `book_search` and the decision model gates on whether the message asks for content from the selected book |
 | `speak` | same | verbatim speech (testing / A-B) |
 | `cancel` | — | barge-in: stop everything; client resets player + face |
 | `ping` | — | keepalive (`pong` back) |
