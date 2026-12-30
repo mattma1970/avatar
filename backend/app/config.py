@@ -47,6 +47,11 @@ class Settings:
         "sentences, plain text only - no markdown, no lists, no emojis. "
         "Be warm, direct and a little playful."))
     llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "256"))
+    # Per-request thinking mode (chat `thinking: true` or a leading
+    # `/thinking` directive) needs output headroom for reasoning tokens
+    # plus the spoken answer; only used when enabled.
+    llm_thinking_max_tokens: int = int(
+        os.getenv("LLM_THINKING_MAX_TOKENS", "1024"))
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.7"))
     # Tool-aware turns use deterministic sampling so current-fact requests
     # reliably choose a tool when instructed, without changing plain callers.
@@ -56,6 +61,12 @@ class Settings:
     # Firecrawl Search is disabled when no key is configured; never log it.
     firecrawl_api_key: str = os.getenv("FIRECRAWL_API_KEY", "")
     firecrawl_timeout_s: float = float(os.getenv("FIRECRAWL_TIMEOUT_S", "12"))
+    # Tool routing (AVA-32): llama.cpp /v1/systemone endpoint of the d1
+    # decision-model compose service. Empty = route with RegexClassifier.
+    # On any decision-model failure the turn falls back to RegexClassifier.
+    decision_model_url: str = os.getenv("DECISION_MODEL_URL", "").rstrip("/")
+    decision_model_timeout_s: float = float(
+        os.getenv("DECISION_MODEL_TIMEOUT_S", "2"))
     sample_rate: int = int(os.getenv("SAMPLE_RATE", "24000"))
     face_fps: int = int(os.getenv("FACE_FPS", "30"))
     # If the configured face source fails, fall back to the rule-based source

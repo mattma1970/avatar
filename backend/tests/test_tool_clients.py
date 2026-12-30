@@ -34,6 +34,49 @@ class ToolClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.text for event in events], ["The sky is blue."])
         self.assertEqual(captured["payload"]["temperature"], settings.llm_temperature)
         self.assertNotIn("tools", captured["payload"])
+        self.assertNotIn("chat_template_kwargs", captured["payload"])
+
+    async def test_llm_per_request_thinking_flag_controls_template_kwargs(self):
+        captured = []
+
+        def handler(request):
+            captured.append(json.loads(request.content))
+            return sse(
+                {"choices": [{"delta": {"content": "ok"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            )
+
+        client = LLMClient(
+            "http://llm.test/v1", "", "test",
+            transport=httpx.MockTransport(handler))
+
+        async def run(**kwargs):
+            return [event async for event in client.stream_events(
+                [{"role": "user", "content": "Hi"}], **kwargs)]
+
+        await run()
+        await run(thinking=False)
+        await run(thinking=True)
+        await run(temperature=0.0, max_tokens=128, thinking=False,
+                  purpose="followup_rewrite")
+
+        self.assertNotIn("chat_template_kwargs", captured[0])
+        self.assertEqual(captured[0]["max_tokens"], settings.llm_max_tokens)
+        self.assertEqual(
+            captured[1]["chat_template_kwargs"],
+            {"enable_thinking": False})
+        self.assertEqual(captured[1]["max_tokens"], settings.llm_max_tokens)
+        self.assertEqual(
+            captured[2]["chat_template_kwargs"],
+            {"enable_thinking": True})
+        self.assertEqual(
+            captured[2]["max_tokens"],
+            max(settings.llm_max_tokens, settings.llm_thinking_max_tokens))
+        self.assertEqual(
+            captured[3]["chat_template_kwargs"],
+            {"enable_thinking": False})
+        self.assertEqual(captured[3]["temperature"], 0.0)
+        self.assertEqual(captured[3]["max_tokens"], 128)
 
     async def test_llm_accumulates_fragmented_tool_call_and_uses_auto(self):
         chunks = [

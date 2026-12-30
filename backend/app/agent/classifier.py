@@ -1,29 +1,40 @@
-"""Intent classification: routes user messages to search or direct answer.
+"""Intent classification: routes user messages to tools or direct answer.
 
 The model is a REASONER and SYNTHESIZER, not a knowledge source. ALL
 factual questions require external data (web search now, RAG later).
 The classifier's job is to route: exempt categories go straight to the
-model; everything else searches first.
+model; everything else needs a tool first.
 
-Abstracted so the regex implementation can be swapped for a decision
-model (e.g., Liquid d1-omni-600M) without changing the agent loop.
+Two implementations share one interface (AVA-32):
+- RegexClassifier: deterministic pattern matching (fallback + default
+  when no decision model is configured). It extracts a search query and
+  the agent loop pre-executes the search before the LLM call.
+- DecisionModelClassifier: a small d1 decision model (llama.cpp
+  ``/v1/systemone``) picks ONE tool from the registered catalog — or
+  none. The chosen tool becomes a prompt hint ("Use the '<tool>' to
+  answer the following question.") prefixed onto the user's message;
+  the LLM then invokes the tool itself via function calling.
 
 Future extensions (the IntentResult fields exist for these):
-- suggested_tool: route to specific tools by intent ("weather" →
-  weather_api, "stock_price" → stock_api, "news" → news_api)
-- prompt_hint: prepend intent-specific guidance to the system prompt
-  ("Answer in metric units" for weather, "Cite publication dates"
-  for news, "Use British English" for UK questions)
-- confidence: decision models return probabilities; the agent loop can
-  threshold (e.g., "search only if P(needs_search) > 0.6")
+- confidence thresholds: the decision model returns probabilities; the
+  agent loop can threshold (e.g., "search only if P(tool) > 0.6")
+- richer intents: a decision model can produce new categories (weather,
+  stock_price, news, ...) without changing this interface
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
+
+import httpx
+
+from .tools import ToolRegistry
+
+log = logging.getLogger(__name__)
 
 
 # ---- the intent vocabulary (open-ended — not an enum) -----------------------
@@ -60,20 +71,34 @@ class IntentResult:
     # Whether external data is needed before answering.
     needs_search: bool
 
-    # The search query to use (None if no search needed).
+    # The search query to use (None if no search needed). Only the regex
+    # classifier extracts a query; the decision model leaves it None —
+    # the LLM writes the tool arguments from the prompt + tool schema.
     search_query: Optional[str] = None
 
-    # Future: which registered tool to prefer (e.g., "web_search",
-    # "rag_lookup", "weather_api"). None = let the model decide.
+    # Which registered tool to use (e.g., "web_search", "rag_lookup",
+    # "weather_api"). None = no tool / let the model decide.
     suggested_tool: Optional[str] = None
 
-    # Future: a hint to prepend to the system prompt for this turn.
-    # None = no extra hint.
+    # A routing instruction prefixed onto the user's message for this
+    # turn (e.g., "Use the 'web_search' to answer the following
+    # question."). None = no prefix. When set, the agent loop does NOT
+    # pre-execute the tool — the LLM invokes it via function calling.
     prompt_hint: Optional[str] = None
 
-    # Future: confidence from a decision model (0.0–1.0). The regex
-    # classifier always returns 1.0 (deterministic).
+    # Confidence from a decision model (0.0–1.0). The regex classifier
+    # always returns 1.0 (deterministic).
     confidence: float = 1.0
+
+    # True when the classifier judged the message a follow-up referring
+    # back to earlier conversation. The agent loop uses this to rewrite
+    # the query into a standalone one before forcing a tool call.
+    is_follow_up: bool = False
+
+    # Which classifier produced this result ("decision_model",
+    # "decision_model_fallback_regex", "" for regex/plain doubles) —
+    # surfaced in the agent trace so fallbacks are observable (AVA-24).
+    source: str = ""
 
 
 # ---- the abstract interface -------------------------------------------------
@@ -82,8 +107,8 @@ class IntentClassifier(ABC):
     """Decides intent for a user message.
 
     Implementations:
-    - RegexClassifier: deterministic pattern matching (current, default)
-    - DecisionModelClassifier: calls a small model (future, e.g. d1-600M)
+    - RegexClassifier: deterministic pattern matching (current default)
+    - DecisionModelClassifier: a small d1 decision model (AVA-32)
 
     The agent loop is agnostic to the implementation — it only reads
     IntentResult fields and routes accordingly.
@@ -97,14 +122,18 @@ class IntentClassifier(ABC):
     classifier implements intent-specific tool routing (populating
     ``suggested_tool`` with registered tool names and a ``prompt_hint``
     such as "Use the 'weather_tool' to answer the following question").
-    The regex classifier only routes to web_search today.
+    The regex classifier only routes to web_search today; the decision
+    model routes across the whole registered catalog.
     """
 
     supports_tool_routing: bool = False
 
     @abstractmethod
-    def classify(self, text: str, messages: list[dict]) -> IntentResult:
+    async def classify(self, text: str, messages: list[dict]) -> IntentResult:
         """Analyze a user message and return the routing decision.
+
+        Async because implementations may call a remote decision model;
+        the agent loop awaits this inside its streamed turn.
 
         Args:
             text: The user's message text.
@@ -354,7 +383,7 @@ class RegexClassifier(IntentClassifier):
         for pattern in _FOLLOWUP_RULES
     ]
 
-    def classify(self, text: str, messages: list[dict]) -> IntentResult:
+    async def classify(self, text: str, messages: list[dict]) -> IntentResult:
         t = text.strip()
         if not t:
             return IntentResult(
@@ -446,3 +475,309 @@ class RegexClassifier(IntentClassifier):
             "", q, flags=re.IGNORECASE).strip()
         q = q.rstrip("?.! ").strip()
         return q[:500] if q else text.strip()[:500]
+
+
+# ---- the decision-model implementation ---------------------------------------
+
+class DecisionModelClassifier(IntentClassifier):
+    """Tool routing via a local d1 decision model (AVA-32).
+
+    Each turn asks the model typed questions in ONE forward pass
+    (llama.cpp ``/v1/systemone``):
+
+    1. ``follow_up`` (noul): does the message point back at the previous
+       answer ("why is that?", "summarize that")?
+    2. ``new_info`` (noul): does it ask for facts/numbers/data the
+       conversation does NOT already contain? A message can be BOTH a
+       follow-up and a request for new data ("how has that share price
+       performed over the last two months?" after a price answer) —
+       new data always wins the tool (AVA-32: the gate alone let the
+       chat model invent a 2-month trajectory from memory).
+    3. ``tool`` (choice): which registered tool is needed, or ``none``?
+       The choice list is derived live from the ``ToolRegistry``, so
+       registering a new tool adds a candidate without code changes
+       here. Each option's criteria description IS the tool's registry
+       description — write tool descriptions as "when this tool is
+       needed".
+
+    Routing: no tool only when the message reads as a follow-up AND
+    asks for nothing new; otherwise the tool choice stands.
+
+    A tool choice becomes ``suggested_tool`` + a ``prompt_hint`` ("Use
+    the '<tool>' to answer the following question.") that the agent loop
+    prefixes onto the user's message; the chat LLM then invokes the tool
+    itself through normal function calling. No pre-execution: the tool
+    catalog will grow past web_search, and writing executable arguments
+    is the LLM's job, not the classifier's.
+
+    Model-agnostic: any d1 GGUF served by llama.cpp works (d1-omni-600M
+    and d1-3B were both evaluated on the golden set — see the AVA-32
+    eval comment); pick via ``DECISION_MODEL_HF_REPO`` in compose.
+
+    Failure policy (clarified on the ticket): unreachable, timed-out,
+    non-200, malformed, or out-of-catalog decisions log a warning and
+    fall back to ``RegexClassifier`` FOR THAT TURN; the next turn tries
+    this model again.
+    """
+
+    supports_tool_routing = True
+
+    NO_TOOL = "none"
+
+    # A follow-up gate at/above this probability routes the turn to a
+    # direct answer (intent meta_conversation) unless the message also
+    # asks for NEW data (see NEW_INFORMATION_THRESHOLD). 0.5 = majority
+    # semantics; tuned on the 137-prompt golden set (higher loses real
+    # follow-ups that sit at 0.5-0.6, lower starts gating standalone
+    # questions).
+    FOLLOW_UP_THRESHOLD = 0.5
+
+    # A request for NEW data at/above this probability overrides the
+    # follow-up gate: "how has that share price performed over the last
+    # two months?" after a price answer is BOTH a follow-up and a
+    # new-data request — the tool must run (live bug: the gate alone
+    # let the chat model invent a two-month trajectory from memory).
+    # 0.7 tuned on the golden set: genuinely-new-data follow-ups score
+    # 0.9+, borderline "more details"-style turns sit at 0.5-0.65.
+    NEW_INFORMATION_THRESHOLD = 0.7
+
+    _HINT_TEMPLATE = "Use the '{tool}' to answer the following question."
+
+    # The routing policy for the tool choice (tuned on the golden set —
+    # see tests/golden/intent_prompts.json and the AVA-32 eval comment).
+    _QUESTION_INSTRUCTIONS = (
+        "Which tool must the assistant use before answering the final "
+        "user message? The assistant is a reasoner, not a knowledge "
+        "source: it never states facts, numbers, names, or dates from "
+        "memory, so every question about the world needs a tool. Only "
+        "these need no tool: greetings and small talk, questions about "
+        "the assistant itself or its tools, creative requests, math or "
+        "logic problems, requests for the assistant's opinion, and "
+        "follow-ups about the current conversation (a follow-up asking "
+        "a NEW factual question still needs a tool). If the user says "
+        "not to search, use no tool."
+    )
+
+    # Conversation-awareness gate, evaluated in the same forward pass.
+    # Canonical noul polarity: the probability IS P(follow-up). Tuned on
+    # d1-3B (the compose default); d1-omni-600M answers this phrasing
+    # with inverted polarity and needs the "stands alone" variant —
+    # see the AVA-32 eval comment before swapping models.
+    _FOLLOW_UP_INSTRUCTIONS = (
+        "Is the final user message a follow-up that refers back to the "
+        "assistant's previous answer or to information already discussed "
+        "in this conversation - e.g. 'why is that?', 'summarize that', "
+        "'what else did you find?', 'what are your sources?', 'what "
+        "about the second one?', 'explain that simply'? Answer no for "
+        "any complete new question, request, or command - including "
+        "everyday questions that mention nothing from earlier, "
+        "instructions to search and then summarize what will be found, "
+        "a new question about the same topic as the previous answer "
+        "(e.g. 'What is the capital of France?' then 'What is the "
+        "population of Paris?'), and any message when the conversation "
+        "has no previous answer at all. When there is no earlier "
+        "conversation, the answer must be no."
+    )
+
+    # New-data gate, evaluated in the same forward pass as the follow-up
+    # gate: high probability = the message asks for facts/numbers/data
+    # beyond what the conversation already contains, so a tool is needed
+    # even when the message reads as a follow-up.
+    _NEW_INFORMATION_INSTRUCTIONS = (
+        "Does the final user message ask for specific facts, numbers, or "
+        "data that the assistant has NOT already provided or found in "
+        "the conversation above - e.g. a new figure, a performance or "
+        "history over a time period, an update, a comparison, or a "
+        "different aspect not yet discussed? Answer no when it only asks "
+        "to restate, summarize, explain, rephrase, or cite what was "
+        "already said or found, or to give more of what was already "
+        "found (more details, what else did you find, what else do you "
+        "know about it)."
+    )
+
+    _NO_TOOL_DESCRIPTION = (
+        "No tool needed: answer directly - a greeting or casual "
+        "check-in with no topic ('what's new?', 'what's up?', 'how's "
+        "it going?'), a question about the assistant itself or its "
+        "tools (e.g. 'do you have web search?', 'can you browse?'), a "
+        "creative request - story, poem, joke - even about a factual "
+        "topic (a poem about the moon landing, a story about ancient "
+        "Rome: the assistant invents it), a math or logic puzzle, the "
+        "assistant's own opinion, a follow-up about the current "
+        "conversation, or the user explicitly said not to search."
+    )
+
+    _STATE_HEADER = (
+        "Conversation with a voice assistant (route the FINAL user "
+        "message):")
+
+    def __init__(self, url: str, tools: ToolRegistry,
+                 timeout_s: float = 2.0,
+                 transport: httpx.AsyncBaseTransport | None = None):
+        self.url = (url or "").rstrip("/")
+        self.tools = tools
+        self.timeout_s = timeout_s
+        self.transport = transport
+
+    async def classify(self, text: str, messages: list[dict]) -> IntentResult:
+        user_text = (text or "").strip()
+        catalog = self.tools.descriptions  # live: registry-driven
+        if not user_text or not catalog:
+            # Nothing to route (mirrors RegexClassifier's empty-text
+            # shortcut) or no tools registered — never call the model.
+            return IntentResult(
+                intent=INTENT_SMALL_TALK if not user_text else INTENT_EXEMPT,
+                needs_search=False,
+                source="decision_model")
+
+        payload = {
+            "state": self._build_state(user_text, messages),
+            "questions": {
+                "follow_up": {
+                    "type": "noul",
+                    "instructions": self._FOLLOW_UP_INSTRUCTIONS,
+                },
+                "new_info": {
+                    "type": "noul",
+                    "instructions": self._NEW_INFORMATION_INSTRUCTIONS,
+                },
+                "tool": {
+                    "type": "choice",
+                    "instructions": self._QUESTION_INSTRUCTIONS,
+                    "criteria": {
+                        **catalog,
+                        self.NO_TOOL: self._NO_TOOL_DESCRIPTION,
+                    },
+                },
+            },
+        }
+        try:
+            answers = await self._decide(payload)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+            log.warning(
+                "decision model at %s unavailable (%s); routing this turn "
+                "with the regex classifier", self.url, exc)
+            return await self._regex_fallback(text, messages)
+
+        # Conversation-awareness first: a message that only points back
+        # at the previous answer ("why is that?", "summarize that") is
+        # answered from the conversation — no tool. A message that ALSO
+        # asks for new data ("how has that share price performed over
+        # the last two months?") still gets the tool: the chat model
+        # must not fill the gap from memory.
+        follow_up = answers["follow_up"]
+        is_follow_up = follow_up >= self.FOLLOW_UP_THRESHOLD
+        if is_follow_up and \
+                answers["new_info"] < self.NEW_INFORMATION_THRESHOLD:
+            return IntentResult(
+                intent=INTENT_META,
+                needs_search=False,
+                is_follow_up=True,
+                confidence=follow_up,
+                source="decision_model")
+
+        answer = answers["tool"]
+        choice = answer.get("choice")
+        if choice != self.NO_TOOL and choice not in catalog:
+            log.warning(
+                "decision model chose %r which is not in the registered "
+                "catalog %s; routing this turn with the regex classifier",
+                choice, sorted(catalog))
+            return await self._regex_fallback(text, messages)
+
+        confidence = self._confidence(answer)
+        if choice == self.NO_TOOL:
+            return IntentResult(
+                intent=INTENT_EXEMPT,
+                needs_search=False,
+                is_follow_up=is_follow_up,
+                confidence=confidence,
+                source="decision_model")
+        return IntentResult(
+            intent=choice,
+            needs_search=True,
+            suggested_tool=choice,
+            prompt_hint=self._HINT_TEMPLATE.format(tool=choice),
+            is_follow_up=is_follow_up,
+            confidence=confidence,
+            source="decision_model")
+
+    async def _regex_fallback(self, text: str,
+                              messages: list[dict]) -> IntentResult:
+        """Route one turn with RegexClassifier, marked for the trace."""
+        result = await RegexClassifier().classify(text, messages)
+        return replace(result, source="decision_model_fallback_regex")
+
+    async def _decide(self, payload: dict) -> dict:
+        """POST /v1/systemone; return {"follow_up": float, "tool": dict}.
+
+        Raises on any transport/HTTP/shape problem — the caller turns
+        every raise into a regex-fallback turn.
+        """
+        async with httpx.AsyncClient(
+                timeout=self.timeout_s, transport=self.transport) as client:
+            response = await client.post(
+                f"{self.url}/v1/systemone", json=payload)
+        if response.status_code != 200:
+            raise ValueError(
+                f"decision model returned HTTP {response.status_code}")
+        body = response.json()
+        answers = body.get("answers") if isinstance(body, dict) else None
+        if not isinstance(answers, dict):
+            raise ValueError("decision model returned no answers")
+        follow_up_answer = answers.get("follow_up")
+        if not isinstance(follow_up_answer, dict) or \
+                not isinstance(follow_up_answer.get("noul"), (int, float)) \
+                or isinstance(follow_up_answer.get("noul"), bool):
+            raise ValueError("decision model returned no follow-up score")
+        tool_answer = answers.get("tool")
+        if not isinstance(tool_answer, dict) or \
+                not isinstance(tool_answer.get("choice"), str):
+            raise ValueError("decision model returned no tool choice")
+        # new_info is tolerated as missing (older servers / degraded
+        # payloads): default "asks for nothing new" keeps the follow-up
+        # gate meaningful on its own.
+        new_info_answer = answers.get("new_info")
+        if isinstance(new_info_answer, dict) and \
+                isinstance(new_info_answer.get("noul"), (int, float)) and \
+                not isinstance(new_info_answer.get("noul"), bool):
+            new_info = float(new_info_answer["noul"])
+        else:
+            new_info = 0.0
+        return {"follow_up": float(follow_up_answer["noul"]),
+                "new_info": new_info,
+                "tool": tool_answer}
+
+    @staticmethod
+    def _confidence(answer: dict) -> float:
+        """Confidence reported by the model, else the top probability."""
+        confidence = answer.get("confidence")
+        if isinstance(confidence, (int, float)) and 0.0 <= confidence <= 1.0:
+            return float(confidence)
+        probabilities = answer.get("probabilities")
+        if isinstance(probabilities, dict) and probabilities:
+            try:
+                return max(float(p) for p in probabilities.values())
+            except (TypeError, ValueError):
+                pass
+        return 1.0
+
+    @classmethod
+    def _build_state(cls, user_text: str, messages: list[dict],
+                     max_turns: int = 8) -> str:
+        """Compact state for the decision model: recent conversation turns
+        (so follow-ups about earlier answers are recognizable) ending with
+        the user's latest message. System/tool protocol messages are
+        excluded — only what was actually said."""
+        turns = [
+            m for m in messages[-max_turns:]
+            if m.get("role") in ("user", "assistant")
+            and isinstance(m.get("content"), str) and m.get("content").strip()
+        ]
+        lines = [cls._STATE_HEADER]
+        for m in turns:
+            speaker = "User" if m.get("role") == "user" else "Assistant"
+            lines.append(f"{speaker}: {m['content'].strip()}")
+        if not turns:
+            lines.append(f"User: {user_text}")
+        return "\n".join(lines)

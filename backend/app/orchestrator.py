@@ -27,6 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from . import protocol as P
 from .agent import AgentLoop, AgentTrace, LLMClient, LLMUnavailable
+from .agent.classifier import DecisionModelClassifier
 from .agent.prompts import build_system_messages
 from .agent.tools import FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
@@ -48,13 +49,20 @@ class WsSession:
         self._cancel = asyncio.Event()
         self.llm = LLMClient(settings.llm_base_url, settings.llm_api_key,
                              settings.llm_model) if settings.llm_base_url else None
-        self.agent = AgentLoop(
-            self.llm,
-            ToolRegistry([FirecrawlSearch(
-                api_key=settings.firecrawl_api_key,
-                timeout_s=settings.firecrawl_timeout_s,
-            )]),
-        ) if self.llm else None
+        tools = ToolRegistry([FirecrawlSearch(
+            api_key=settings.firecrawl_api_key,
+            timeout_s=settings.firecrawl_timeout_s,
+        )])
+        # Tool routing (AVA-32): the d1 decision model picks the tool when
+        # configured; it holds the registry so its choice list always
+        # matches the registered tools. Empty URL = RegexClassifier.
+        classifier = (
+            DecisionModelClassifier(
+                settings.decision_model_url, tools,
+                timeout_s=settings.decision_model_timeout_s)
+            if settings.decision_model_url else None)
+        self.agent = AgentLoop(self.llm, tools, classifier=classifier) \
+            if self.llm else None
         self._history: list[dict] = []  # chat turns: {"role", "content"}
         # Compact reference notes for the most recent completed web search.
         # Deliberately NOT the raw tool-call/tool-result transcript: lets
@@ -86,8 +94,18 @@ class WsSession:
             return
 
         if kind in ("speak", "chat"):
+            raw_thinking = msg.get("thinking")
+            if raw_thinking is not None and not isinstance(raw_thinking, bool):
+                await self.ws.send_json(P.error_msg(
+                    "thinking must be a boolean"))
+                return
             try:
                 text = str(msg.get("text", "")).strip()
+                thinking: bool | None = raw_thinking if kind == "chat" else None
+                if kind == "chat":
+                    text, directive = P.parse_thinking_directive(text)
+                    if directive is not None:
+                        thinking = directive
                 if not text:
                     raise ValueError("empty text")
             except ValueError:
@@ -100,7 +118,7 @@ class WsSession:
             if kind == "speak":
                 await self._speak(utt_id, text, voice)
             else:
-                await self._chat(utt_id, text, voice)
+                await self._chat(utt_id, text, voice, thinking=thinking)
         elif kind == "cancel":
             self._cancel.set()
             log.info("cancel requested")
@@ -167,7 +185,8 @@ class WsSession:
 
         await self._run_utterance(utt_id, source(), text, voice)
 
-    async def _chat(self, utt_id: str, user_text: str, voice: str | None) -> None:
+    async def _chat(self, utt_id: str, user_text: str, voice: str | None,
+                    thinking: bool | None = None) -> None:
         """Agent turn: stream the LLM reply through the same utterance
         pipeline, one sentence at a time, as each sentence completes.
 
@@ -183,7 +202,8 @@ class WsSession:
 
         trace = AgentTrace(utt_id)
         trace.emit("turn_start", kind="chat", user_text=user_text,
-                   voice=voice, history_messages=len(self._history))
+                   voice=voice, thinking=thinking,
+                   history_messages=len(self._history))
         self._history.append({"role": "user", "content": user_text})
         persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
         system_messages = build_system_messages(
@@ -202,7 +222,8 @@ class WsSession:
             nonlocal turn_search
             try:
                 assert self.agent is not None
-                async for output in self.agent.stream(messages, trace=trace):
+                async for output in self.agent.stream(
+                        messages, trace=trace, thinking=thinking):
                     if output.kind == "tool_activity":
                         if (output.activity_status == "complete"
                                 and output.results):

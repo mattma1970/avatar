@@ -13,10 +13,17 @@ Client -> Server:
   {"type": "speak",  "text": "...", "utt_id": "..."}   request an utterance
                                                        optional: voice, style,
                                                        face_params, bs_multipliers
-  {"type": "chat",   "text": "...", ...same optional fields}
-                                                       LLM reply, streamed back
+  {"type": "chat",   "text": "...", ...same optional fields,
+                     "thinking": true|false}           LLM reply, streamed back
                                                        sentence-by-sentence as
-                                                       speak-able utterances
+                                                       speak-able utterances.
+                                                       Optional per-request
+                                                       thinking toggle; a
+                                                       leading "/thinking" or
+                                                       "/nothinking" directive
+                                                       in text does the same
+                                                       and is stripped before
+                                                       routing/history
   {"type": "cancel"}                                   barge-in: stop everything
   {"type": "ping"}
 
@@ -38,11 +45,25 @@ Server -> Client:
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
 from .arkit import ARKIT_SHAPES
+
+_THINKING_DIRECTIVE = re.compile(
+    r"^\s*/(nothinking|thinking)(?=$|\s|:)[\s:]*", re.IGNORECASE)
+
+
+def parse_thinking_directive(text: str) -> tuple[str, bool | None]:
+    """Strip a leading ``/thinking`` or ``/nothinking`` per-request
+    directive from chat text. Returns (remaining_text, mode); mode is
+    None when no directive is present."""
+    match = _THINKING_DIRECTIVE.match(text or "")
+    if not match:
+        return text, None
+    return text[match.end():].strip(), match.group(1).lower() == "thinking"
 
 
 # ---------------------------------------------------------------- client -> server

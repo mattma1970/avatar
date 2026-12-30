@@ -96,7 +96,12 @@ Notes:
 | `LLM_BASE_URL` | *(empty)* | OpenAI-compatible endpoint for the avatar's brain (compose points it at the local `llm` service: `http://llm:8000/v1`); empty disables chat |
 | `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
 | `LLM_SYSTEM_PROMPT` | *(persona)* | system prompt; the default asks for short, plain, spoken-style replies |
-| `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF (Mistral, Qwen, LFM2.5…) |
+| `LLM_MAX_TOKENS` | `256` | output token budget for normal chat requests |
+| `LLM_THINKING_MAX_TOKENS` | `1024` | output token budget when per-request thinking is on (must leave room for reasoning **and** the answer) |
+| `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF whose chat template honors `enable_thinking` to make `/thinking` take effect; the default LFM2-8B has no thinking mode, and always-thinking models (e.g. LFM2.5 thinking) ignore the switch |
+| `DECISION_MODEL_URL` | `http://decision-model:8000` (compose) | llama.cpp `/v1/systemone` endpoint of the `decision-model` compose service (AVA-32): a Liquid d1 decision model picks which registered tool a chat turn needs, or none, and the chat prompt is prefixed with `Use the '<tool>' to answer the following question.`; follow-up tool turns are first rewritten into standalone tool queries from the conversation; empty = always route with the regex classifier. Any failure (unreachable/timeout/malformed) falls back to the regex classifier for that turn |
+| `DECISION_MODEL_TIMEOUT_S` | `2` | per-turn timeout for the decision-model call before falling back to regex |
+| `DECISION_MODEL_HF_REPO` | `LiquidAI/d1-3B-GGUF:Q8_0` | llama.cpp `-hf` model spec for the `decision-model` compose service (GPU, context bounded to 4096). `LiquidAI/d1-omni-600M-GGUF:Q8_0` is the smaller evaluated alternative — it answers the follow-up gate question with inverted polarity and needs the alternate wording documented in AVA-32 before swapping it in |
 | `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; written to backend logs and persisted to a timestamped JSONL file; off by default so routine logs never contain conversation bodies |
 | `AGENT_TRACE_FILE` | `/logs/agent-trace-{timestamp}.jsonl` | Timestamped JSONL path template for trace events when `AGENT_TRACE=1`; `{timestamp}` expands at backend start to UTC `YYYYMMDD-HHMMSS` (e.g. `agent-trace-20261229-233200.jsonl`), with a `-1` suffix on same-second collisions; compose mounts host `./logs` at `/logs` |
 | `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
@@ -114,7 +119,7 @@ WebSocket `/ws`, JSON text frames:
 | Dir | Type | Payload |
 |---|---|---|
 | C→S | `speak` | `{text, utt_id?, voice?, style?, face_params?, bs_multipliers?}` — voice = Kokoro pack id (`GET /voices`), style = A2F motion preset (`GET /styles`); `face_params`/`bs_multipliers` = tuning-panel slider overlay (clamped to the `GET /styles` control catalog, applied from the next sentence; absent = preset only). Unknown ids/keys are dropped with a server-side warning |
-| C→S | `chat` | same fields as `speak` — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating |
+| C→S | `chat` | same fields as `speak`, plus optional per-request `thinking: true\|false`, or a leading `/thinking` / `/nothinking` directive in `text` (stripped before routing/history) — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating. `thinking` is forwarded to llama.cpp as `chat_template_kwargs.enable_thinking`; it only changes behavior on models whose chat template has a thinking switch (the default LFM2-8B-A1B has none) |
 | C→S | `cancel` | barge-in |
 | S→C | `begin` | `{utt_id, sample_rate, shapes: ARKit52}` |
 | S→C | `sentence` | `{utt_id, index, duration_ms, audio_b64}` (WAV, 16-bit PCM mono) |
