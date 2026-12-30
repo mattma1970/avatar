@@ -210,11 +210,12 @@ class BookSearch:
         # Instance attribute (not class): the description names the bound
         # book, so the decision model's routing catalog can pick it.
         self.description = (
-            f"Answer questions about the book '{book_title}' — its "
-            f"teachings, stories, and concepts — from excerpts retrieved "
-            f"from the ingested book. Use for any question about this "
-            f"book's content. The answer must come only from the "
-            f"retrieved excerpts; never invent book content."
+            f"Answer questions about the book '{book_title}' — including "
+            f"its author, title, contents, teachings, stories, or concepts "
+            f"— from excerpts retrieved from the ingested book. Use for "
+            f"any question about this book, including its author and "
+            f"metadata. The answer must come only from the retrieved "
+            f"excerpts; never invent book content."
         )
 
     def _build_searcher(self):

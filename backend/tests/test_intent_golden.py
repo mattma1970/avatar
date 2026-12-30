@@ -51,6 +51,13 @@ def load_golden_cases() -> list[dict]:
     return data["cases"]
 
 
+def is_book_turn(case: dict) -> bool:
+    """Source-bound golden case (AVA-44): runs against the book-turn
+    classifier — a book_search-only catalog with the production
+    selected-book state context and the source-material gate."""
+    return bool(case.get("book_turn"))
+
+
 def classify_case(classifier: IntentClassifier, case: dict):
     history = case.get("history", [])
     messages = [dict(message) for message in history]
@@ -126,6 +133,11 @@ class IntentGoldenTests(unittest.TestCase):
         cls.cases = load_golden_cases()
 
     def _assert_case(self, case: dict):
+        if is_book_turn(case) and \
+                not getattr(self.classifier, "supports_tool_routing", False):
+            self.skipTest(
+                "book_turn case: needs source-bound routing "
+                "(decision model); regex classifier is web-only")
         result = asyncio.run(classify_case(self.classifier, case))
         failures = case_failures(
             result, case,
@@ -158,6 +170,8 @@ class IntentGoldenTests(unittest.TestCase):
                         all(isinstance(s, str) for s in expect["search_query_contains"]))
                 if "history" in case:
                     self.assertIsInstance(case["history"], list)
+                if "book_turn" in case:
+                    self.assertIsInstance(case["book_turn"], bool)
                 if "routing" in case:
                     routing = case["routing"]
                     self.assertIsInstance(routing.get("tool"), str)
@@ -230,25 +244,50 @@ def decision_model_classifier() -> DecisionModelClassifier:
     )
 
 
+GOLDEN_BOOK_TITLE = "The Buddha for Modern Minds"
+
+
+def golden_book_classifier() -> DecisionModelClassifier:
+    """The book-turn classifier exactly as production builds it
+    (AVA-44): a book_search-only catalog bound to the golden book
+    title, the production selected-book state context, and the
+    source-material gate."""
+    from app.agent.tools import BookSearch
+    from app.orchestrator import WsSession
+
+    book = BookSearch(GOLDEN_BOOK_TITLE, "book_golden", "/golden")
+    return DecisionModelClassifier(
+        DECISION_MODEL_GOLDEN_URL,
+        ToolRegistry([book]),
+        timeout_s=DECISION_MODEL_GOLDEN_TIMEOUT_S,
+        state_context=WsSession._book_state_context(
+            {"slug": "golden-book", "title": GOLDEN_BOOK_TITLE}),
+        source_bound=True)
+
+
 @unittest.skipUnless(
     DECISION_MODEL_GOLDEN_URL,
     "DECISION_MODEL_GOLDEN_URL not set (live decision-model eval)")
 class DecisionModelGoldenTests(unittest.TestCase):
-    """The same 137 golden prompts against the live d1 decision model.
+    """The same golden prompts against the live d1 decision model.
 
-    One test method with subTests so every case runs even when some
-    fail; tearDownClass prints the per-category accuracy report and the
-    miss list that gets posted on the AVA-32 issue.
+    Web cases run on the declared eval catalog; ``book_turn`` cases
+    run on the source-bound book classifier (AVA-44). One test method
+    with subTests so every case runs even when some fail; tearDownClass
+    prints the per-category accuracy report and the miss list that gets
+    posted on the AVA-32 issue.
     """
 
-    classifier: DecisionModelClassifier
+    web_classifier: DecisionModelClassifier
+    book_classifier: DecisionModelClassifier
     cases: list[dict] = []
     results: list[tuple[str, str, bool, str]] = []
 
     @classmethod
     def setUpClass(cls):
         cls.cases = load_golden_cases()
-        cls.classifier = decision_model_classifier()
+        cls.web_classifier = decision_model_classifier()
+        cls.book_classifier = golden_book_classifier()
         cls.results = []
 
     @classmethod
@@ -278,8 +317,9 @@ class DecisionModelGoldenTests(unittest.TestCase):
     def test_golden_search_parity_and_tool_routing(self):
         for case in self.cases:
             with self.subTest(case=case["id"]):
-                result = asyncio.run(
-                    classify_case(self.classifier, case))
+                classifier = (self.book_classifier if is_book_turn(case)
+                              else self.web_classifier)
+                result = asyncio.run(classify_case(classifier, case))
                 failures = case_failures(result, case, tool_routing=True)
                 DecisionModelGoldenTests.results.append(
                     (case["category"], case["id"], not failures,

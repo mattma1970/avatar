@@ -18,11 +18,7 @@ from unittest import mock
 import httpx
 from qdrant_client.models import Fusion, FusionQuery
 
-from app.agent.classifier import (
-    ForcedToolClassifier,
-    IntentClassifier,
-    IntentResult,
-)
+from app.agent.classifier import IntentClassifier, IntentResult
 from app.agent.loop import AgentLoop
 from app.agent.llm_client import LLMEvent, ToolCall
 from app.agent.prompts import BOOK_GROUNDING_PROMPT
@@ -170,8 +166,10 @@ class BookSearchToolTests(unittest.IsolatedAsyncioTestCase):
                          {"query": tool.parameters["properties"]["query"]})
         self.assertEqual(tool.parameters["required"], ["query"])
         self.assertFalse(tool.parameters["additionalProperties"])
-        # Description names the bound book (routing catalog needs it)
+        # Description names the bound book and covers author/metadata
+        # questions (routing catalog needs both — AVA-44).
         self.assertIn("B", tool.description)
+        self.assertIn("author", tool.description)
 
     async def test_empty_query_raises_tool_failure(self):
         tool = BookSearch("B", "book_b", "/x", searcher=mock.AsyncMock())
@@ -286,50 +284,6 @@ class GroundingPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output[-1].text, "It says suffering has a cause.")
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(llm.calls[1]["messages"][-1]["role"], "tool")
-
-    async def test_forced_classifier_runs_book_search_for_metadata_question(self):
-        # AVA-44: with a book selected the orchestrator uses
-        # ForcedToolClassifier — book_search runs on every turn, even when
-        # the chat LLM refuses the forced handoff (the live "Who wrote" bug:
-        # decision model said no tool, no activity, "I can't verify the
-        # author"). The refusal is never spoken; chunks + activity + grounded
-        # answer come from the tool.
-        tool = FakeBookTool(chunks=[{
-            "heading_path": "About the Author",
-            "chunk_index": 1,
-            "text": "Lenorë Lambert is a secular dharma teacher.",
-            "score": 0.83,
-        }])
-        llm = FakeLLM([
-            [LLMEvent(kind="text", text="I can't verify the author.")],
-            [LLMEvent(
-                kind="text",
-                text="The author is Lenorë Lambert (About the Author).")],
-        ])
-        loop = AgentLoop(
-            llm, ToolRegistry([tool]),
-            classifier=ForcedToolClassifier(
-                "book_search", source="book_selected"))
-
-        output = [event async for event in loop.stream([
-            {"role": "system",
-             "content": "A book is selected for this chat."},
-            {"role": "user", "content": "Who wrote"},
-        ])]
-
-        self.assertEqual(tool.calls, [{"query": "Who wrote"}])
-        activity = [e for e in output if e.kind == "tool_activity"]
-        self.assertEqual(
-            [e.activity_status for e in activity], ["searching", "complete"])
-        self.assertEqual(activity[-1].tool_name, "book_search")
-        self.assertEqual(activity[-1].results[0]["title"], "About the Author")
-        self.assertEqual(output[-1].text,
-                         "The author is Lenorë Lambert (About the Author).")
-        self.assertEqual(
-            llm.calls[0]["tool_choice"],
-            {"type": "function", "function": {"name": "book_search"}})
-        self.assertNotIn("I can't verify the author.",
-                         [e.text for e in output if e.kind == "speech"])
 
     async def test_non_book_turn_has_no_grounding_line(self):
         class FakeTool:

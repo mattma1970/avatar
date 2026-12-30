@@ -90,6 +90,13 @@ BOOK_DECISION_PROMPT = (
     "book excerpts already in the conversation."
 )
 
+BOOK_PROVENANCE_PROMPT = (
+    "Source framing for this chat: your answers about '{book}' come from "
+    "the book itself. When you answer from its excerpts, attribute the "
+    "ideas to the book (for example, 'The book explains…') rather than "
+    "presenting them as your own or as general knowledge."
+)
+
 BOOK_TOOL_POLICY_PROMPT = (
     "For questions about the selected book '{book}', use the registered "
     "book_search tool. Do not write answer text in a tool-call response."
@@ -145,6 +152,7 @@ def build_system_messages(
         base = (
             f"{persona}\n\n"
             f"{BOOK_CAPABILITY_PROMPT.format(book=book_title)}\n\n"
+            f"{BOOK_PROVENANCE_PROMPT.format(book=book_title)}\n\n"
             f"{NO_CLOCK_PROMPT}\n\n"
             f"{BOOK_DECISION_PROMPT.format(book=book_title)}"
         )

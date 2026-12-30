@@ -72,9 +72,9 @@ class TurnToolsTests(unittest.TestCase):
 
 
 class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
-    """AVA-44: a selected book FORCES book_search (decision model bypassed)
-    and uses the book-aware prompt stack; web turns keep the unchanged
-    classifier + web_search prompt path."""
+    """AVA-44: book turns use the decision model with selected-book state
+    context and the book-aware prompt stack; web turns keep the unchanged
+    classifier state and web_search prompt path."""
 
     async def _run_chat(self, book_entry):
         session = WsSession.__new__(WsSession)
@@ -82,13 +82,13 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
         session._history = []
         session._last_search = None
         session.ws = mock.MagicMock()
-        captured = {"build_classifier_called": False}
+        captured = {"classifier": mock.MagicMock()}
 
         def fake_build_classifier(choice, tools, **kwargs):
             captured["build_classifier_called"] = True
             captured["classifier_kwargs"] = kwargs
             captured["tools"] = tools
-            return mock.MagicMock()
+            return captured["classifier"]
 
         def fake_build_system_messages(persona, **kwargs):
             captured["prompt_kwargs"] = kwargs
@@ -116,43 +116,41 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
                 book=book_entry and book_entry.get("slug"))
         return captured, session
 
-    async def test_book_turn_forces_book_search_and_uses_book_prompts(self):
-        from app.agent.classifier import ForcedToolClassifier
-
+    async def test_book_turn_passes_selected_book_context_and_prompts(self):
         captured, session = await self._run_chat({
             "slug": "the-buddha-for-modern-minds",
             "title": "The Buddha for Modern Minds",
         })
-        # Decision model is NOT consulted: the classifier is the forced one.
-        self.assertFalse(captured["build_classifier_called"])
-        classifier = session.agent.classifier
-        self.assertIsInstance(classifier, ForcedToolClassifier)
-        self.assertEqual(classifier.tool_name, "book_search")
-        self.assertEqual(classifier.source, "book_selected")
-        result = await classifier.classify(
-            "Who wrote", [{"role": "user", "content": "Who wrote"}])
-        self.assertTrue(result.needs_search)
-        self.assertEqual(result.suggested_tool, "book_search")
+        self.assertTrue(captured["build_classifier_called"])
+        state_context = captured["classifier_kwargs"]["state_context"]
+        self.assertIn("The Buddha for Modern Minds", state_context)
+        self.assertIn("author", state_context)
+        self.assertNotIn("Lambert", state_context)
         self.assertEqual(
-            result.prompt_hint,
-            "Use the 'book_search' to answer the following question.")
+            captured["classifier_kwargs"]["decision_model_url"],
+            "http://decision-model:8000")
+        self.assertTrue(captured["classifier_kwargs"]["source_bound"])
         self.assertEqual(
-            list(session.agent.tools.descriptions), ["book_search"])
+            list(captured["tools"].descriptions), ["book_search"])
+        self.assertIs(session.agent.classifier, captured["classifier"])
 
         prompt_kwargs = captured["prompt_kwargs"]
         self.assertEqual(prompt_kwargs["book_title"],
                          "The Buddha for Modern Minds")
         self.assertIs(prompt_kwargs["search_available"], False)
 
-    async def test_web_turn_keeps_classifier_and_web_prompts(self):
+    async def test_web_turn_keeps_classifier_state_and_web_prompts(self):
         captured, session = await self._run_chat(None)
         self.assertTrue(captured["build_classifier_called"])
+        self.assertEqual(
+            captured["classifier_kwargs"]["state_context"], "")
+        self.assertFalse(captured["classifier_kwargs"]["source_bound"])
         self.assertEqual(
             list(captured["tools"].descriptions), ["web_search"])
         prompt_kwargs = captured["prompt_kwargs"]
         self.assertIsNone(prompt_kwargs["book_title"])
         self.assertIs(prompt_kwargs["search_available"], True)
-        self.assertIsNotNone(session.agent)
+        self.assertIs(session.agent.classifier, captured["classifier"])
         self.assertEqual(
             captured["classifier_kwargs"]["decision_model_url"],
             "http://decision-model:8000")

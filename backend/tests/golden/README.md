@@ -30,6 +30,7 @@ Every case has a unique `id`, a `category`, the user `text`, and an
 | `expect.search_query` | no | Exact expected `IntentResult.search_query` (traceability for explicit search extraction). |
 | `expect.search_query_contains` | no | Case-insensitive substrings that must appear in `search_query`. |
 | `history` | no | Prior conversation messages (OpenAI chat format), e.g. a `tool` result from an earlier search. Passed as `messages` to `classify()`. |
+| `book_turn` | no | `true` = source-bound case (AVA-44): runs against the book-turn classifier (a `book_search`-only catalog with the production selected-book state context and the source-material gate) instead of the web catalog. Skipped for the regex classifier. |
 | `routing` | no | Future tool-routing expectations (see below). |
 | `notes` | no | Free-form rationale for a tricky case. |
 

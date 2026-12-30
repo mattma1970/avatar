@@ -1107,6 +1107,238 @@
         "tool": "stock_tool",
         "prompt_hint_contains": "use the 'stock_tool' to answer the following question"
       }
+    },
+    {
+      "id": "book_content_attachment",
+      "category": "book_turn",
+      "text": "What does the book say about attachment?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert, as stated in the book's introduction. The book presents a non-religious, modern interpretation of the Buddha's teachings, emphasizing mindfulness in daily life." },
+        { "role": "user", "content": "who is the author of this book" },
+        { "role": "assistant", "content": "The author of The Buddha for Modern Minds is Lenorë Lambert, as stated in the book's publication details." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "New content question mid-conversation about the book — the live AVA-44 bug: the follow-up gate answered it from memory. Source-material score 0.98."
+    },
+    {
+      "id": "book_content_first_noble_truth",
+      "category": "book_turn",
+      "text": "What is the first noble truth?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert, as stated in the book's introduction. The book presents a non-religious, modern interpretation of the Buddha's teachings, emphasizing mindfulness in daily life." },
+        { "role": "user", "content": "who is the author of this book" },
+        { "role": "assistant", "content": "The author of The Buddha for Modern Minds is Lenorë Lambert, as stated in the book's publication details." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Indirect book question (no 'the book' in the words) mid-conversation. Source-material score 0.98."
+    },
+    {
+      "id": "book_content_chapter_ref",
+      "category": "book_turn",
+      "text": "What about chapter 3?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert, as stated in the book's introduction. The book presents a non-religious, modern interpretation of the Buddha's teachings, emphasizing mindfulness in daily life." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Source-material score 0.96."
+    },
+    {
+      "id": "book_content_indirect_person",
+      "category": "book_turn",
+      "text": "Who is Siddhartha in the book?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert, as stated in the book's introduction." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Source-material score 0.88 — the floor of the content band."
+    },
+    {
+      "id": "book_elaboration_more",
+      "category": "book_turn",
+      "text": "tell me more about that",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "What does the book say about attachment?" },
+        { "role": "assistant", "content": "The book explains that attachment arises from clinging to experiences as if they were permanent, and that this clinging fuels suffering." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Elaboration on a book topic is a request for additional source material (AVA-44 taxonomy), not a conversational follow-up. Source-material score 0.78."
+    },
+    {
+      "id": "book_content_fresh_author",
+      "category": "book_turn",
+      "text": "Who wrote",
+      "book_turn": true,
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "The original AVA-44 bug: short metadata question on a fresh book turn."
+    },
+    {
+      "id": "book_clarify_why",
+      "category": "book_turn",
+      "text": "Why is that?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "What is the first noble truth?" },
+        { "role": "assistant", "content": "The book frames the first noble truth as the task of understanding suffering: suffering is not to be believed but to be recognised and understood." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Clarification after a content answer: d1-3B scores the material question 0.91 (the conversation is steeped in book content), so the book is searched and the explanation stays excerpt-grounded — the safe-direction compromise of the source-material gate. After a metadata answer the same text scores 0.70 and stays conversational."
+    },
+    {
+      "id": "book_clarify_summarize",
+      "category": "book_turn",
+      "text": "Summarize that",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "What does the book say about attachment?" },
+        { "role": "assistant", "content": "The book explains that attachment arises from clinging to experiences as if they were permanent, and that this clinging fuels suffering." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Restate request after a content answer: material score 0.90 — re-grounded summary (safe-direction compromise). After a metadata answer it scores 0.67 and stays conversational."
+    },
+    {
+      "id": "book_clarify_why_after_metadata",
+      "category": "book_turn",
+      "text": "Why is that?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert, as stated in the book's introduction." }
+      ],
+      "expect": { "needs_search": false },
+      "notes": "Same text as book_clarify_why after a metadata answer: material score 0.70 — conversational, no retrieval. Pins the no-tool side of the history-dependent band (threshold 0.72)."
+    },
+    {
+      "id": "book_clarify_sources",
+      "category": "book_turn",
+      "text": "What are your sources?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "What does the book say about attachment?" },
+        { "role": "assistant", "content": "The book explains that attachment arises from clinging to experiences as if they were permanent, and that this clinging fuels suffering." }
+      ],
+      "expect": { "needs_search": false },
+      "notes": "Provenance question about the conversation, not a request for book content. Source-material score 0.54."
+    },
+    {
+      "id": "book_clarify_second_one",
+      "category": "book_turn",
+      "text": "What about the second one?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "What are the book's main teachings?" },
+        { "role": "assistant", "content": "The book's main teachings are the four tasks: understanding suffering, letting go of craving, experiencing cessation, and walking the path." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "Refers to the second of the four tasks — an elaboration request on book material whose details are not in the answer (AVA-44 taxonomy: elaboration is new material), so the book is searched. Contrast meta_followup_second_result_after_search, which points at the conversation's own search results and stays conversational."
+    },
+    {
+      "id": "book_social_smalltalk",
+      "category": "book_turn",
+      "text": "How are you going",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert." }
+      ],
+      "expect": { "needs_search": false },
+      "notes": "Small talk with a book selected stays a direct answer (the AVA-44 rework's point). Source-material score 0.62."
+    },
+    {
+      "id": "book_social_thanks",
+      "category": "book_turn",
+      "text": "Thanks, that was helpful",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "What does the book say about attachment?" },
+        { "role": "assistant", "content": "The book explains that attachment arises from clinging to experiences as if they were permanent, and that this clinging fuels suffering." }
+      ],
+      "expect": { "needs_search": true },
+      "routing": {
+        "tool": "book_search",
+        "prompt_hint_contains": "use the 'book_search' to answer the following question"
+      },
+      "notes": "KNOWN LIMITATION of the source-material gate on d1-3B: courtesy after a content-steeped answer scores 0.94 and retrieves once (a spurious bubble; the answer stays courteous). The error errs toward searching rather than toward an ungrounded answer. After a metadata answer it scores 0.68 and stays conversational. Revisit with a stronger decision model."
+    },
+    {
+      "id": "book_social_greeting",
+      "category": "book_turn",
+      "text": "Hi there",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert." }
+      ],
+      "expect": { "needs_search": false },
+      "notes": "Greeting with a book selected. Source-material score 0.39."
+    },
+    {
+      "id": "book_offtopic_weather",
+      "category": "book_turn",
+      "text": "What's the weather tomorrow?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert." }
+      ],
+      "expect": { "needs_search": false },
+      "notes": "Off-source question the bound tool cannot answer — direct answer. Source-material score 0.06."
+    },
+    {
+      "id": "book_offtopic_capital",
+      "category": "book_turn",
+      "text": "What is the capital of France?",
+      "book_turn": true,
+      "history": [
+        { "role": "user", "content": "Who wrote" },
+        { "role": "assistant", "content": "The Buddha for Modern Minds was written by Lenorë Lambert." }
+      ],
+      "expect": { "needs_search": false },
+      "notes": "Off-source general knowledge — no book retrieval (web_search is not registered on a book turn). Source-material score 0.42."
     }
   ]
 }
