@@ -14,7 +14,8 @@ Client -> Server:
                                                        optional: voice, style,
                                                        face_params, bs_multipliers
   {"type": "chat",   "text": "...", ...same optional fields,
-                     "thinking": true|false}           LLM reply, streamed back
+                     "thinking": true|false,
+                     "knowledge_source": "web"|"<book slug>"}  LLM reply, streamed back
                                                        sentence-by-sentence as
                                                        speak-able utterances.
                                                        Optional per-request
@@ -23,7 +24,16 @@ Client -> Server:
                                                        "/nothinking" directive
                                                        in text does the same
                                                        and is stripped before
-                                                       routing/history
+                                                       routing/history.
+                                                       knowledge_source picks
+                                                       the turn's knowledge
+                                                       source: "web" (default,
+                                                       also when absent) or a
+                                                       book slug from
+                                                       GET /books; the legacy
+                                                       "book" field is a
+                                                       deprecated alias with
+                                                       the same semantics
   {"type": "cancel"}                                   barge-in: stop everything
   {"type": "ping"}
 

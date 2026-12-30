@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import WebSocket
@@ -35,12 +34,11 @@ from .agent import (
     build_intent_classifier,
 )
 from .agent.prompts import build_system_messages
-from .agent.tools import BookSearch, FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
 from .config import settings
 from .facedump import UtteranceDump
 from .facesource import (FaceFrame, FaceSourceUnavailable, get_face_source)
-from .rag.books import list_books
+from .sources import KnowledgeSource, resolve_knowledge_source
 from .tts import SentenceAudio, get_tts, split_sentences
 from .tts.voices import VOICE_IDS
 from .facesource.a2f_styles import validate_controls
@@ -116,14 +114,18 @@ class WsSession:
             if kind == "speak":
                 await self._speak(utt_id, text, voice)
             else:
-                # Optional book selection (UI dropdown, AVA-38): a slug
-                # from GET /books. Invalid slugs are ignored (warned) —
-                # the turn falls back to the default tool registry.
-                raw_book = msg.get("book")
-                book = raw_book if isinstance(raw_book, str) and \
-                    raw_book.strip() else None
+                # Knowledge-source selection for the chat turn (AVA-47):
+                # `knowledge_source` = "web" or a book slug from GET /books;
+                # the legacy `book` field is a deprecated alias with the
+                # same semantics (knowledge_source wins when both are
+                # sent). Invalid slugs are ignored (warned) — the turn
+                # falls back to the web source.
+                raw_source = msg.get("knowledge_source", msg.get("book"))
+                source_value = raw_source if isinstance(raw_source, str) \
+                    and raw_source.strip() else None
                 await self._chat(utt_id, text, voice, thinking=thinking,
-                                 book=book.strip() if book else None)
+                                 source=resolve_knowledge_source(
+                                     source_value))
         elif kind == "cancel":
             self._cancel.set()
             log.info("cancel requested")
@@ -190,67 +192,10 @@ class WsSession:
 
         await self._run_utterance(utt_id, source(), text, voice)
 
-    @staticmethod
-    def _resolve_book(slug: str | None) -> dict | None:
-        """Slug from GET /books -> manifest entry, or None (unknown slugs
-        are warned and ignored — the turn falls back to the default
-        web_search registry)."""
-        if not slug:
-            return None
-        entry = next((b for b in list_books()
-                      if isinstance(b, dict) and b.get("slug") == slug),
-                     None)
-        if entry is None:
-            log.warning("ignoring unknown book slug %r (not in manifest)",
-                        slug)
-        return entry
-
-    @staticmethod
-    def _book_state_context(book_entry: dict) -> str:
-        """Routing context line for the decision model on a book-bound
-        turn (AVA-44).
-
-        Tells the model which book is selected so the source-material
-        question ("does this message ask for content from the selected
-        book?") and the tool catalog resolve short metadata questions
-        ("Who wrote", "who is the author of this book") to book_search.
-        The line deliberately omits the author: the answer must come
-        from retrieval, not the state.
-        """
-        title = str(book_entry.get("title") or book_entry.get("slug")
-                    or "the selected book")
-        return (
-            f"The user has selected the book '{title}' to discuss. "
-            f"Questions about the book — including its author, title, "
-            f"contents, teachings, stories, or concepts — are about the "
-            f"selected book and require a search inside the book."
-        )
-
-    def _turn_tools(self, book_entry: dict | None) -> ToolRegistry:
-        """Tool registry for one chat turn (AVA-38).
-
-        A book selection REPLACES web_search: the registry holds only
-        ``book_search`` bound to that book's collection + BM25 vocab —
-        the agent cannot reach the web (and the decision model's choice
-        list follows the registry). No selection: the unchanged
-        FirecrawlSearch registry."""
-        if book_entry:
-            slug = str(book_entry.get("slug", ""))
-            return ToolRegistry([BookSearch(
-                book_title=str(book_entry.get("title") or slug),
-                collection=f"book_{slug}",
-                vocab_path=str(
-                    Path(settings.rag_data_dir) / "books" / slug
-                    / "vocab.json"),
-            )])
-        return ToolRegistry([FirecrawlSearch(
-            api_key=settings.firecrawl_api_key,
-            timeout_s=settings.firecrawl_timeout_s,
-        )])
 
     async def _chat(self, utt_id: str, user_text: str, voice: str | None,
                     thinking: bool | None = None,
-                    book: str | None = None) -> None:
+                    source: KnowledgeSource | None = None) -> None:
         """Agent turn: stream the LLM reply through the same utterance
         pipeline, one sentence at a time, as each sentence completes.
 
@@ -259,21 +204,22 @@ class WsSession:
         to the transcript UI. Conversation history is kept per session
         (bounded) and prefixed with the persona system prompt.
 
-        ``book`` (a slug from GET /books, AVA-38) swaps the turn's tool
-        registry to a BookSearch bound to that book — web_search is not
-        registered for the turn. The registry/agent are rebuilt per turn
-        because the selection can change between messages.
+        ``source`` — the turn's knowledge source (AVA-47), resolved from
+        ``chat.knowledge_source`` (or the legacy ``book`` alias) in
+        ``_handle`` — conditions the whole turn through the
+        ``KnowledgeSource`` descriptor: the tool registry (a book
+        REPLACES web_search with a BookSearch bound to that book), the
+        decision model's routing context and gate, and the system
+        prompt stack. The registry/agent are rebuilt per turn because
+        the selection can change between messages.
         """
         if self.llm is None:
             await self.ws.send_json(P.error_msg(
                 "chat is disabled: LLM_BASE_URL is not configured"))
             return
 
-        book_entry = self._resolve_book(book)
-        tools = self._turn_tools(book_entry)
-        book_title = (
-            str(book_entry.get("title") or book_entry.get("slug"))
-            if book_entry else None)
+        source = source or KnowledgeSource.web()
+        tools = source.tools()
         # Tool routing (AVA-32): INTENT_CLASSIFIER selects the decision
         # model (default) or the regex classifier; the classifier holds
         # THIS turn's registry so its choice list always matches the
@@ -290,14 +236,13 @@ class WsSession:
                 settings.intent_classifier, tools,
                 decision_model_url=settings.decision_model_url,
                 timeout_s=settings.decision_model_timeout_s,
-                state_context=(self._book_state_context(book_entry)
-                               if book_entry else ""),
-                source_bound=book_entry is not None))
+                state_context=source.state_context,
+                source_bound=source.source_bound))
 
         trace = AgentTrace(utt_id)
         trace.emit("turn_start", kind="chat", user_text=user_text,
                    voice=voice, thinking=thinking,
-                   book=book_entry and book_entry.get("slug"),
+                   book=source.slug,
                    history_messages=len(self._history))
         self._history.append({"role": "user", "content": user_text})
         persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
@@ -308,8 +253,8 @@ class WsSession:
         system_messages = build_system_messages(
             persona,
             search_available=bool(settings.firecrawl_api_key)
-            and book_entry is None,
-            book_title=book_title)
+            and not source.is_book,
+            book_title=source.book_title)
         if self._last_search:
             system_messages.append({
                 "role": "system",

@@ -107,14 +107,24 @@ export default function App() {
   const [voices, setVoices] = useState<Array<{ id: string; label: string }>>([]);
   const [voice, setVoice] = useState(() => recall("character.voice") || "");
 
-  // Book selection for chat turns (AVA-38): an ingested book slug from
-  // GET /books. When set, chat turns serve book_search bound to that book
-  // instead of web_search. Empty list -> no dropdown (unchanged behavior).
+  // Knowledge-source selection for chat turns (AVA-47): "web" or an
+  // ingested book slug from GET /books. When a book is selected, chat
+  // turns serve book_search bound to that book instead of web_search.
+  // Empty book list -> no dropdown (unchanged behavior). The selection
+  // persists under "knowledge.source"; a legacy "book.slug" value is
+  // honored once (migrated on load).
   const [books, setBooks] = useState<Array<{ slug: string; title: string }>>([]);
-  const [book, setBook] = useState(() => recall("book.slug") || "");
+  const [source, setSource] = useState(() => {
+    const current = recall("knowledge.source");
+    if (current) return current;
+    const legacy = recall("book.slug");
+    const migrated = legacy || "web";
+    remember("knowledge.source", migrated);
+    return migrated;
+  });
   // Refs for the mount-once websocket closures (stale-closure avoidance).
-  const bookRef = useRef(book);
-  const bookTitleRef = useRef("");
+  const sourceRef = useRef(source);
+  const sourceTitleRef = useRef("");
   // Actor selection (A2F motion-style presets; NIM face source only).
   const [actorStyles, setActorStyles] = useState<ActorStyle[]>([]);
   const [actor, setActor] = useState(() => recall("character.actor") || "");
@@ -315,14 +325,15 @@ export default function App() {
       })
       .catch(() => { /* backend unreachable: selector stays hidden */ });
 
-    // Book catalog for chat-turn tool routing (AVA-38). Empty list ->
-    // no dropdown; remembered slug is kept only if still offered.
+    // Book catalog for chat-turn tool routing (AVA-38/47). Empty list ->
+    // no dropdown; a remembered book slug is kept only if still offered.
     fetch("/api/books")
       .then((r) => (r.ok ? r.json() : null))
       .then((data: Array<{ slug: string; title: string }> | null) => {
         if (cancelled || !Array.isArray(data) || !data.length) return;
         setBooks(data);
-        setBook((b) => (b && data.some((x) => x.slug === b) ? b : ""));
+        setSource((s) => (s !== "web" && data.some((x) => x.slug === s)
+          ? s : "web"));
       })
       .catch(() => { /* backend unreachable: selector stays hidden */ });
 
@@ -351,14 +362,15 @@ export default function App() {
     return () => { cancelled = true; };
   }, []);
 
-  // Refs mirroring the book selection for the mount-once websocket
-  // closures (AVA-38): send paths read bookRef, search-activity
-  // rendering reads bookTitleRef.
-  useEffect(() => { bookRef.current = book; }, [book]);
+  // Refs mirroring the knowledge-source selection for the mount-once
+  // websocket closures (AVA-47): send paths read sourceRef,
+  // search-activity rendering reads sourceTitleRef (the selected
+  // book's title; empty on web).
+  useEffect(() => { sourceRef.current = source; }, [source]);
   useEffect(() => {
-    const entry = books.find((b) => b.slug === book);
-    bookTitleRef.current = entry ? entry.title : "";
-  }, [book, books]);
+    const entry = books.find((b) => b.slug === source);
+    sourceTitleRef.current = entry ? entry.title : "";
+  }, [source, books]);
 
   /** Fetch the actor list + control catalog (also used after saving). */
   const fetchStyles = async (): Promise<LoadedStyles | null> => {
@@ -660,10 +672,11 @@ export default function App() {
       bsMultipliers: panelDirty ? bsValues : undefined,
     };
     if (mode === "chat") {
-      // Book selection (AVA-38): chat turns only — the server binds
-      // book_search to this slug for the turn, replacing web_search.
+      // Knowledge-source selection (AVA-47): chat turns only — the
+      // server binds the turn's retrieval tool to this value ("web" or
+      // a book slug).
       uttRef.current = socketRef.current.sendChat(trimmed,
-        { ...opts, book: book || undefined });
+        { ...opts, knowledgeSource: sourceRef.current || "web" });
       setTranscript((t) => [
         ...withoutSearching(t),
         { role: "user", text: trimmed },
@@ -716,7 +729,7 @@ export default function App() {
       style: actor || undefined,
       faceParams: panelDirty ? faceValues : undefined,
       bsMultipliers: panelDirty ? bsValues : undefined,
-      book: book || undefined,
+      knowledgeSource: sourceRef.current || "web",
     }) ?? null;
   };
 
@@ -885,7 +898,7 @@ export default function App() {
                     <span className="search-icon" aria-hidden>🔍</span>
                     <span className="search-text">
                       {e.tool === "book_search"
-                        ? `Searching ${bookTitleRef.current || "the book"} for `
+                        ? `Searching ${sourceTitleRef.current || "the book"} for `
                         : "Searching the web for "}
                       <em>{e.query.slice(0, 60)}</em>…
                     </span>
@@ -916,7 +929,7 @@ export default function App() {
                     <span className="search-icon" aria-hidden>🔍</span>
                     <span className="search-text">
                       {e.tool === "book_search"
-                        ? `Searched ${bookTitleRef.current || "the book"} for `
+                        ? `Searched ${sourceTitleRef.current || "the book"} for `
                         : "Searched for "}
                       <em>{e.query.slice(0, 60)}</em>
                       <span className="search-count">
@@ -1042,19 +1055,23 @@ export default function App() {
           )}
           {books.length > 0 && (
             <label>
-              Book:{" "}
+              Knowledge Source:{" "}
               <select
-                value={book}
-                title="When a book is selected, chat answers search that book (book_search) instead of the web"
+                value={source}
+                title="Which source chat answers search: the web (web_search) or a selected ingested book (book_search)"
                 onChange={(e) => {
-                  setBook(e.target.value);
-                  remember("book.slug", e.target.value);
+                  setSource(e.target.value);
+                  remember("knowledge.source", e.target.value);
                 }}
               >
-                <option value="">Web search (default)</option>
-                {books.map((b) => (
-                  <option key={b.slug} value={b.slug}>{b.title}</option>
-                ))}
+                <optgroup label="Web Knowledge">
+                  <option value="web">Web search</option>
+                </optgroup>
+                <optgroup label="RAG Books">
+                  {books.map((b) => (
+                    <option key={b.slug} value={b.slug}>{b.title}</option>
+                  ))}
+                </optgroup>
               </select>
             </label>
           )}

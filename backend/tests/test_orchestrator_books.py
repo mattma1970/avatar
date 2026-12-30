@@ -1,5 +1,14 @@
-"""AVA-38: per-turn tool routing — a selected book REPLACES web_search."""
+"""AVA-38/44/47: per-turn tool routing through the KnowledgeSource seam.
 
+A selected book REPLACES web_search; book turns are source-bound (the
+decision model gates on the source-material question with selected-book
+state context); web turns keep the unchanged classifier state and
+web_search prompt path. The protocol mapping itself (knowledge_source /
+legacy book alias) is covered by the `_handle` dispatch tests below and
+by `test_sources.py`.
+"""
+
+import json
 import unittest
 from unittest import mock
 
@@ -15,60 +24,8 @@ def setUpModule():
     WsSession = _WsSession
 
 
-class ResolveBookTests(unittest.TestCase):
-    def test_none_and_empty_slug_resolve_to_none(self):
-        self.assertIsNone(WsSession._resolve_book(None))
-        self.assertIsNone(WsSession._resolve_book(""))
-
-    def test_known_slug_resolves_to_manifest_entry(self):
-        entry = {"slug": "the-buddha-for-modern-minds",
-                 "title": "The Buddha for Modern Minds"}
-        with mock.patch("app.orchestrator.list_books",
-                        return_value=[entry]):
-            self.assertEqual(
-                WsSession._resolve_book("the-buddha-for-modern-minds"),
-                entry)
-
-    def test_unknown_slug_resolves_to_none(self):
-        with mock.patch("app.orchestrator.list_books", return_value=[]):
-            self.assertIsNone(WsSession._resolve_book("no-such-book"))
-
-
-class TurnToolsTests(unittest.TestCase):
-    """_turn_tools builds the registry for one chat turn. It touches no
-    session state, so it is exercised unbound (self=None)."""
-
-    def test_no_selection_keeps_web_search_registry(self):
-        with mock.patch("app.orchestrator.settings") as settings:
-            settings.firecrawl_api_key = "fc-test"
-            settings.firecrawl_timeout_s = 12.0
-            tools = WsSession._turn_tools(None, None)
-        self.assertEqual(list(tools.descriptions), ["web_search"])
-
-    def test_book_selection_replaces_web_search(self):
-        entry = {"slug": "the-buddha-for-modern-minds",
-                 "title": "The Buddha for Modern Minds"}
-        with mock.patch("app.orchestrator.settings") as settings:
-            settings.rag_data_dir = "/data"
-            tools = WsSession._turn_tools(None, entry)
-        # web_search is NOT registered for the turn — the agent cannot
-        # reach the web, and the decision model's choice list follows.
-        self.assertEqual(list(tools.descriptions), ["book_search"])
-        book_search = tools._tools["book_search"]
-        self.assertEqual(book_search.book_title, "The Buddha for Modern Minds")
-        self.assertEqual(book_search.collection,
-                         "book_the-buddha-for-modern-minds")
-        self.assertEqual(
-            book_search.vocab_path,
-            "/data/books/the-buddha-for-modern-minds/vocab.json")
-
-    def test_book_title_falls_back_to_slug(self):
-        entry = {"slug": "untitled-book"}
-        with mock.patch("app.orchestrator.settings") as settings:
-            settings.rag_data_dir = "/data"
-            tools = WsSession._turn_tools(None, entry)
-        self.assertEqual(tools._tools["book_search"].book_title,
-                         "untitled-book")
+ENTRY = {"slug": "the-buddha-for-modern-minds",
+         "title": "The Buddha for Modern Minds"}
 
 
 class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
@@ -76,7 +33,7 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
     context and the book-aware prompt stack; web turns keep the unchanged
     classifier state and web_search prompt path."""
 
-    async def _run_chat(self, book_entry):
+    async def _run_chat(self, source):
         session = WsSession.__new__(WsSession)
         session.llm = object()  # non-None; the utterance loop is mocked
         session._history = []
@@ -94,9 +51,7 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
             captured["prompt_kwargs"] = kwargs
             return []
 
-        with mock.patch.object(
-                WsSession, "_resolve_book", return_value=book_entry), \
-             mock.patch("app.orchestrator.build_intent_classifier",
+        with mock.patch("app.orchestrator.build_intent_classifier",
                         side_effect=fake_build_classifier), \
              mock.patch("app.orchestrator.build_system_messages",
                         side_effect=fake_build_system_messages), \
@@ -111,16 +66,14 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
             settings.firecrawl_api_key = "fc-test"
             settings.firecrawl_timeout_s = 12.0
             settings.rag_data_dir = "/data"
-            await session._chat(
-                "utt-1", "Who wrote", None,
-                book=book_entry and book_entry.get("slug"))
+            await session._chat("utt-1", "Who wrote", None, source=source)
         return captured, session
 
     async def test_book_turn_passes_selected_book_context_and_prompts(self):
-        captured, session = await self._run_chat({
-            "slug": "the-buddha-for-modern-minds",
-            "title": "The Buddha for Modern Minds",
-        })
+        from app.sources import KnowledgeSource
+
+        captured, session = await self._run_chat(
+            KnowledgeSource.for_book(ENTRY))
         self.assertTrue(captured["build_classifier_called"])
         state_context = captured["classifier_kwargs"]["state_context"]
         self.assertIn("The Buddha for Modern Minds", state_context)
@@ -140,7 +93,9 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(prompt_kwargs["search_available"], False)
 
     async def test_web_turn_keeps_classifier_state_and_web_prompts(self):
-        captured, session = await self._run_chat(None)
+        from app.sources import KnowledgeSource
+
+        captured, session = await self._run_chat(KnowledgeSource.web())
         self.assertTrue(captured["build_classifier_called"])
         self.assertEqual(
             captured["classifier_kwargs"]["state_context"], "")
@@ -154,6 +109,70 @@ class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             captured["classifier_kwargs"]["decision_model_url"],
             "http://decision-model:8000")
+
+    async def test_default_source_is_web(self):
+        # _chat without a source behaves as the web source (speak-style
+        # callers and absent protocol fields).
+        from app.sources import KnowledgeSource
+
+        captured, _ = await self._run_chat(None)
+        self.assertFalse(captured["classifier_kwargs"]["source_bound"])
+        self.assertEqual(
+            list(captured["tools"].descriptions), ["web_search"])
+
+
+class ChatDispatchTests(unittest.IsolatedAsyncioTestCase):
+    """AVA-47: the chat message dispatch resolves the turn's knowledge
+    source from `knowledge_source` (preferred) or the legacy `book`
+    alias, and passes it to _chat."""
+
+    def _session(self):
+        session = WsSession.__new__(WsSession)
+        session.ws = mock.MagicMock()
+        session._cancel = __import__("asyncio").Event()
+        session._apply_overrides = mock.MagicMock(return_value=None)
+        session._speak = mock.AsyncMock()
+        session._chat = mock.AsyncMock()
+        return session
+
+    async def _dispatch(self, message: dict):
+        session = self._session()
+        with mock.patch("app.orchestrator.resolve_knowledge_source",
+                        side_effect=lambda raw: ("RESOLVED", raw)):
+            await session._dispatch(json.dumps(message))
+        return session._chat.call_args
+
+    async def test_knowledge_source_field_is_preferred(self):
+        kwargs = await self._dispatch({
+            "type": "chat", "text": "hi",
+            "knowledge_source": "the-buddha-for-modern-minds",
+            "book": "another-book"})
+        self.assertEqual(kwargs.kwargs["source"], ("RESOLVED",
+                                                   "the-buddha-for-modern-minds"))
+
+    async def test_legacy_book_field_still_routes(self):
+        kwargs = await self._dispatch({
+            "type": "chat", "text": "hi", "book": "the-buddha-for-modern-minds"})
+        self.assertEqual(kwargs.kwargs["source"], ("RESOLVED",
+                                                   "the-buddha-for-modern-minds"))
+
+    async def test_absent_selection_resolves_from_none(self):
+        kwargs = await self._dispatch({"type": "chat", "text": "hi"})
+        self.assertEqual(kwargs.kwargs["source"], ("RESOLVED", None))
+
+    async def test_blank_and_non_string_selections_resolve_from_none(self):
+        for bad in ("", "   ", 42):
+            kwargs = await self._dispatch({
+                "type": "chat", "text": "hi", "knowledge_source": bad})
+            self.assertEqual(kwargs.kwargs["source"], ("RESOLVED", None),
+                             repr(bad))
+
+    async def test_speak_never_resolves_a_source(self):
+        session = self._session()
+        await session._dispatch(json.dumps({
+            "type": "speak", "text": "hi", "knowledge_source": "x"}))
+        session._chat.assert_not_awaited()
+        session._speak.assert_awaited_once()
 
 
 if __name__ == "__main__":
