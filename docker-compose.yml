@@ -28,6 +28,11 @@ services:
       # Web search (AVA-23): Firecrawl API key — from .env, empty disables
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       FIRECRAWL_TIMEOUT_S: ${FIRECRAWL_TIMEOUT_S:-12}
+      # Tool routing (AVA-32): d1 decision-model service picks which
+      # registered tool (if any) a chat turn needs; on any failure the
+      # turn falls back to the regex classifier. Empty = regex only.
+      DECISION_MODEL_URL: ${DECISION_MODEL_URL:-http://decision-model:8000}
+      DECISION_MODEL_TIMEOUT_S: ${DECISION_MODEL_TIMEOUT_S:-2}
       SAMPLE_RATE: "24000"
       FACE_FPS: "30"
       FALLBACK_ON_ERROR: "1"
@@ -113,6 +118,45 @@ services:
               count: 1
               capabilities: [gpu]
 
+  # Tool routing (AVA-32): Liquid d1 decision model in its own small
+  # container. One forward pass per chat turn answers two typed questions
+  # (is this a follow-up? which tool?) via llama.cpp /v1/systemone — zero
+  # generated tokens. Default d1-3B Q8_0 (~2.9 GB weights) on the GPU:
+  # measured ~1.5 s/turn on CPU (too slow for voice) vs the low hundreds
+  # of ms on GPU; context is bounded to 4096 (routing states are ~300
+  # tokens) so it fits alongside the NIM + chat LLM on 24 GB. Swap to
+  # d1-omni-600M for a CPU-only footprint — NOTE it answers the
+  # follow-up gate with inverted polarity and needs the alternate
+  # question wording (see the AVA-32 eval comment). The backend falls
+  # back to the regex classifier whenever this service is unreachable.
+  decision-model:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    # NOTE: the image ENTRYPOINT is already `llama-server` — the command
+    # is only its arguments (same as the `llm` service). Requires a
+    # llama.cpp build with decision-model /v1/systemone support.
+    command: >
+      --host 0.0.0.0 --port 8000
+      -hf ${DECISION_MODEL_HF_REPO:-LiquidAI/d1-3B-GGUF:Q8_0}
+      -c 4096 -b 4096 -ub 4096 -ngl 999
+    volumes:
+      - decision_models:/root/.cache
+    ports:
+      - "127.0.0.1:8002:8000"   # host-side debug access only
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10m   # first run downloads the model quietly
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
 volumes:
   models:
   llm_models:
+  decision_models:
