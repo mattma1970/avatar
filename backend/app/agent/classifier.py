@@ -781,3 +781,39 @@ class DecisionModelClassifier(IntentClassifier):
         if not turns:
             lines.append(f"User: {user_text}")
         return "\n".join(lines)
+
+
+# ---- classifier selection (INTENT_CLASSIFIER) --------------------------------
+
+CLASSIFIER_REGEX = "regex"
+CLASSIFIER_DECISION_MODEL = "decision_model"
+
+
+def build_intent_classifier(
+        choice: str, tools: ToolRegistry, *,
+        decision_model_url: str = "",
+        timeout_s: float = 2.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+) -> IntentClassifier:
+    """Build the configured intent classifier.
+
+    ``INTENT_CLASSIFIER`` is either ``decision_model`` (default) or
+    ``regex``. A decision-model selection without a URL, or an unknown
+    selection, logs a warning and uses the regex classifier so chat keeps
+    working. Decision-model *request* failures still fall back per turn
+    inside ``DecisionModelClassifier``.
+    """
+    selected = (choice or "").strip().lower()
+    if selected == CLASSIFIER_REGEX:
+        return RegexClassifier()
+    if selected == CLASSIFIER_DECISION_MODEL:
+        if not (decision_model_url or "").strip():
+            log.warning(
+                "INTENT_CLASSIFIER=decision_model but DECISION_MODEL_URL is "
+                "empty; using the regex classifier")
+            return RegexClassifier()
+        return DecisionModelClassifier(
+            decision_model_url, tools, timeout_s=timeout_s, transport=transport)
+    log.warning(
+        "unknown INTENT_CLASSIFIER %r; using the regex classifier", choice)
+    return RegexClassifier()

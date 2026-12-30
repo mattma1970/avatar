@@ -4,8 +4,11 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # auto -> try Kokoro, fall back to stub tone TTS
+      # Every backend setting is passed through from .env (see .env.example
+      # for the full list and documentation). docker compose falls back to
+      # the values below when a variable is absent from .env.
       TTS_ENGINE: ${TTS_ENGINE:-auto}
+      TTS_VOICE: ${TTS_VOICE:-af_heart}
       # auto -> use A2F bridge if A2F_BRIDGE_PATH exists, else rule-based
       FACE_SOURCE: ${FACE_SOURCE:-auto}
       A2F_BRIDGE_PATH: ${A2F_BRIDGE_PATH:-}
@@ -19,28 +22,35 @@ services:
       # Custom actors saved from the tuning panel (POST /styles) live in
       # ./custom-styles on the host; empty disables saving.
       A2F_CUSTOM_STYLES_DIR: ${A2F_CUSTOM_STYLES_DIR:-/custom-styles}
+      SAMPLE_RATE: ${SAMPLE_RATE:-24000}
+      FACE_FPS: ${FACE_FPS:-30}
+      FALLBACK_ON_ERROR: ${FALLBACK_ON_ERROR:-1}
       # Agent loop (chat): OpenAI-compatible endpoint of the local llama.cpp
       # service (service name "llm"). Empty disables chat with a clear error.
       LLM_BASE_URL: ${LLM_BASE_URL:-http://llm:8000/v1}
       LLM_API_KEY: ${LLM_API_KEY:-sk-local}
       LLM_MODEL: ${LLM_MODEL:-local}
       LLM_SYSTEM_PROMPT: ${LLM_SYSTEM_PROMPT:-}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-256}
+      LLM_THINKING_MAX_TOKENS: ${LLM_THINKING_MAX_TOKENS:-1024}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.7}
+      LLM_TOOL_TEMPERATURE: ${LLM_TOOL_TEMPERATURE:-0}
+      LLM_HISTORY_MESSAGES: ${LLM_HISTORY_MESSAGES:-16}
       # Web search (AVA-23): Firecrawl API key — from .env, empty disables
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       FIRECRAWL_TIMEOUT_S: ${FIRECRAWL_TIMEOUT_S:-12}
-      # Tool routing (AVA-32): d1 decision-model service picks which
-      # registered tool (if any) a chat turn needs; on any failure the
-      # turn falls back to the regex classifier. Empty = regex only.
+      # Tool routing (AVA-32): INTENT_CLASSIFIER selects "decision_model"
+      # (default; uses DECISION_MODEL_URL) or "regex". Decision-model
+      # request failures fall back to the regex classifier for that turn.
+      INTENT_CLASSIFIER: ${INTENT_CLASSIFIER:-decision_model}
       DECISION_MODEL_URL: ${DECISION_MODEL_URL:-http://decision-model:8000}
       DECISION_MODEL_TIMEOUT_S: ${DECISION_MODEL_TIMEOUT_S:-2}
-      SAMPLE_RATE: "24000"
-      FACE_FPS: "30"
-      FALLBACK_ON_ERROR: "1"
       # Opt-in structured JSON trace of agent turns (AVA-24): 1 = on.
       # `{timestamp}` expands per backend start (UTC) so runs keep separate
       # JSONL files (mount: host ./logs -> /logs).
       AGENT_TRACE: ${AGENT_TRACE:-0}
       AGENT_TRACE_FILE: ${AGENT_TRACE_FILE:-/logs/agent-trace-{timestamp}.jsonl}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       # Debug: per-utterance face dumps for the lip-sync quality comparison
       # (offline report: backend/scripts/face_report.py). On by default; the
       # dump files land in ./dumps on the host.
@@ -119,9 +129,10 @@ services:
               capabilities: [gpu]
 
   # Tool routing (AVA-32): Liquid d1 decision model in its own small
-  # container. One forward pass per chat turn answers two typed questions
-  # (is this a follow-up? which tool?) via llama.cpp /v1/systemone — zero
-  # generated tokens. Default d1-3B Q8_0 (~2.9 GB weights) on the GPU:
+  # container. One forward pass per chat turn answers three typed questions
+  # (is this a follow-up? does it ask for new data? which tool?) via
+  # llama.cpp /v1/systemone — zero generated tokens. Default d1-3B Q8_0
+  # (~2.9 GB weights) on the GPU:
   # measured ~1.5 s/turn on CPU (too slow for voice) vs the low hundreds
   # of ms on GPU; context is bounded to 4096 (routing states are ~300
   # tokens) so it fits alongside the NIM + chat LLM on 24 GB. Swap to
