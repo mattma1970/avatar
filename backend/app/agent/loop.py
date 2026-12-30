@@ -1,19 +1,20 @@
 """Small sequential tool loop for the avatar's streamed chat turns.
 
-The loop uses an IntentClassifier to route each message: exempt
-categories (small talk, introspection, creative, math, meta-conversation,
-opinions) go straight to the model; everything else fires a web search
-first, then the model synthesizes the results.
-
-The classifier is abstracted (IntentClassifier interface) so the regex
-implementation can be swapped for a decision model (e.g., d1-600M)
-without changing this loop.
+The IntentClassifier routes each message. The regex implementation
+extracts a search query and the loop pre-executes the search before the
+model answers; the decision-model implementation (AVA-32) picks one
+registered tool and the loop prefixes "Use the '<tool>' to answer the
+following question." onto the user's message, letting the LLM invoke the
+tool itself via function calling. The classifier is abstracted
+(IntentClassifier interface) so either implementation — or a future
+RAG-aware one — drives the same loop.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ from .classifier import (
 from .llm_client import LLMClient, ToolCall, sentences_from_deltas
 from .tools import ToolExecution, ToolRegistry
 from .trace import AgentTrace
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -103,20 +106,44 @@ class AgentLoop:
                        result=execution.result, error=execution.error,
                        duration_ms=execution.duration_ms)
 
-        # ---- classify: search or direct answer? --------------------------
+        # ---- classify: which tool, if any? --------------------------------
         user_text = next(
             (m.get("content") for m in reversed(working)
              if m.get("role") == "user"),
             "",
         )
-        intent = self.classifier.classify(user_text, working)
+        intent = await self.classifier.classify(user_text, working)
         trace.emit("classifier",
                    intent=intent.intent,
                    needs_search=intent.needs_search,
                    search_query=intent.search_query,
                    suggested_tool=intent.suggested_tool,
                    prompt_hint=intent.prompt_hint,
-                   confidence=intent.confidence)
+                   confidence=intent.confidence,
+                   source=intent.source)
+
+        # ---- decision-model routing (AVA-32): prefix the chosen tool ---
+        # onto the user's message and let the LLM invoke it via function
+        # calling — no pre-execution (the catalog will grow past
+        # web_search, and executable arguments are the LLM's job). The
+        # regex path below keeps its pre-execution behavior.
+        if intent.prompt_hint and intent.suggested_tool:
+            available = {t["function"]["name"] for t in self.tools.schemas}
+            if intent.suggested_tool not in available:
+                log.warning(
+                    "classifier suggested unregistered tool %r; not "
+                    "prefixing a hint", intent.suggested_tool)
+            else:
+                for i in range(len(working) - 1, -1, -1):
+                    if working[i].get("role") == "user":
+                        content = working[i].get("content")
+                        if isinstance(content, str) and content.strip():
+                            working[i] = {
+                                **working[i],
+                                "content":
+                                    f"{intent.prompt_hint}\n\n{content}",
+                            }
+                        break
 
         if intent.needs_search and intent.search_query:
             # ---- pre-classifier says search: fire immediately ---------
@@ -201,12 +228,10 @@ class AgentLoop:
                     "content": "Please answer now based on the search results above. Do not try to search again.",
                 })
 
-            # Future: intent-aware prompt hints (from the classifier).
-            # The classifier can return a prompt_hint that gets prepended
-            # to the system messages for this turn (e.g., "Answer in metric
-            # units" for weather intents). Not wired yet — the field exists.
-            # if intent.prompt_hint:
-            #     working.insert(0, {"role": "system", "content": intent.prompt_hint})
+            # Intent-aware prompt hints are wired at the TOP of this loop
+            # (AVA-32): a decision-model tool choice prefixes
+            # "Use the '<tool>' to answer the following question." onto
+            # the user's message before the first LLM call.
 
             llm_calls += 1
             llm_call_id = f"llm-{llm_calls}"

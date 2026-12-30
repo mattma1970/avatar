@@ -7,13 +7,14 @@ into SPEAKABLE sentences, so the orchestrator can feed each one into the
 existing TTS + NIM + face pipeline as soon as it is complete — the avatar
 starts talking while the LLM is still generating.
 
-The IntentClassifier (classifier.py) routes each message: exempt categories
-go straight to the model; everything else fires a web search first. The
-classifier is abstracted so the regex implementation can be swapped for a
-decision model (e.g., d1-600M) without changing the loop.
+The IntentClassifier (classifier.py) routes each message: RegexClassifier
+(default/fallback) pre-executes a web search; DecisionModelClassifier
+(AVA-32, a local d1 decision model) picks one registered tool and the
+loop prompts the LLM to use it. Both drive the same loop.
 """
 
 from .classifier import (
+    DecisionModelClassifier,
     IntentClassifier,
     IntentResult,
     RegexClassifier,
@@ -25,5 +26,6 @@ from .trace import AgentTrace
 __all__ = [
     "AgentLoop", "AgentOutput", "AgentTrace", "LLMClient", "LLMUnavailable",
     "sentences_from_deltas",
-    "IntentClassifier", "IntentResult", "RegexClassifier",
+    "DecisionModelClassifier", "IntentClassifier", "IntentResult",
+    "RegexClassifier",
 ]

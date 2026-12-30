@@ -27,6 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from . import protocol as P
 from .agent import AgentLoop, AgentTrace, LLMClient, LLMUnavailable
+from .agent.classifier import DecisionModelClassifier
 from .agent.prompts import build_system_messages
 from .agent.tools import FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
@@ -48,13 +49,20 @@ class WsSession:
         self._cancel = asyncio.Event()
         self.llm = LLMClient(settings.llm_base_url, settings.llm_api_key,
                              settings.llm_model) if settings.llm_base_url else None
-        self.agent = AgentLoop(
-            self.llm,
-            ToolRegistry([FirecrawlSearch(
-                api_key=settings.firecrawl_api_key,
-                timeout_s=settings.firecrawl_timeout_s,
-            )]),
-        ) if self.llm else None
+        tools = ToolRegistry([FirecrawlSearch(
+            api_key=settings.firecrawl_api_key,
+            timeout_s=settings.firecrawl_timeout_s,
+        )])
+        # Tool routing (AVA-32): the d1 decision model picks the tool when
+        # configured; it holds the registry so its choice list always
+        # matches the registered tools. Empty URL = RegexClassifier.
+        classifier = (
+            DecisionModelClassifier(
+                settings.decision_model_url, tools,
+                timeout_s=settings.decision_model_timeout_s)
+            if settings.decision_model_url else None)
+        self.agent = AgentLoop(self.llm, tools, classifier=classifier) \
+            if self.llm else None
         self._history: list[dict] = []  # chat turns: {"role", "content"}
         # Compact reference notes for the most recent completed web search.
         # Deliberately NOT the raw tool-call/tool-result transcript: lets

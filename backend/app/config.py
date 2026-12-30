@@ -56,6 +56,12 @@ class Settings:
     # Firecrawl Search is disabled when no key is configured; never log it.
     firecrawl_api_key: str = os.getenv("FIRECRAWL_API_KEY", "")
     firecrawl_timeout_s: float = float(os.getenv("FIRECRAWL_TIMEOUT_S", "12"))
+    # Tool routing (AVA-32): llama.cpp /v1/systemone endpoint of the d1
+    # decision-model compose service. Empty = route with RegexClassifier.
+    # On any decision-model failure the turn falls back to RegexClassifier.
+    decision_model_url: str = os.getenv("DECISION_MODEL_URL", "").rstrip("/")
+    decision_model_timeout_s: float = float(
+        os.getenv("DECISION_MODEL_TIMEOUT_S", "2"))
     sample_rate: int = int(os.getenv("SAMPLE_RATE", "24000"))
     face_fps: int = int(os.getenv("FACE_FPS", "30"))
     # If the configured face source fails, fall back to the rule-based source

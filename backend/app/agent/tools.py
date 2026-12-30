@@ -36,8 +36,16 @@ class ToolExecution:
 class FirecrawlSearch:
     name = "web_search"
     description = (
-        "Search the live web for current or source-dependent information. "
-        "Do not use for ordinary questions answerable from general knowledge.")
+        "Verify a factual question about the world - people, places, "
+        "events, science, technology, products, history, definitions, "
+        "news - against live web sources, or fulfil an explicit request "
+        "to search or look something up ('search for X', 'search online "
+        "for X', 'look up X', 'can you find...'). Used for every factual "
+        "question - including well-known facts, why and how questions, "
+        "what-is-new questions, comparisons, and version or "
+        "recommendation questions - and questions wrapped in politeness "
+        "('hi, what is ...?', 'thanks - what is ...?'). The assistant "
+        "never states facts from memory.")
     parameters = {
         "type": "object",
         "properties": {
@@ -146,6 +154,14 @@ class ToolRegistry:
             }
             for tool in self._tools.values()
         ]
+
+    @property
+    def descriptions(self) -> dict[str, str]:
+        """name -> description for every registered tool: the routing
+        catalog consumed by intent classifiers (AVA-32). Derived live so
+        a newly registered tool is offered to the decision model without
+        classifier code changes."""
+        return {tool.name: tool.description for tool in self._tools.values()}
 
     async def execute(self, name: str, raw_arguments: str) -> ToolExecution:
         tool = self._tools.get(name)
