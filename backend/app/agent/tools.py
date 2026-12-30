@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 
 class Tool(Protocol):
@@ -133,6 +136,100 @@ class FirecrawlSearch:
                 "snippet": excerpt[:1200],
             })
         return {"query": query, "results": results}
+
+
+class BookSearch:
+    """Retrieval tool over ONE ingested book (AVA-37).
+
+    The book is bound at construction (collection + BM25 vocab): the tool
+    is book-restricted BY CONSTRUCTION — the LLM only supplies ``query``,
+    never the book identity. The tool result IS the retrieved chunks
+    (``{book, query, chunks}``); there is no synthesis step — the main
+    LLM writes the utterance from them (P-AVA-9 design decision).
+
+    ``searcher`` is injectable for tests (anything with an async
+    ``search(query) -> list[dict]``); when absent a ``BookSearcher`` is
+    built per call from the RAG_* settings and closed afterwards.
+    """
+
+    name = "book_search"
+    parameters = {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "A concise question about the book.",
+                "minLength": 1,
+                "maxLength": 500,
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+
+    def __init__(self, book_title, collection, vocab_path, *,
+                 qdrant_url=None, embed_url=None, embed_model=None,
+                 top_k=None, searcher=None):
+        self.book_title = book_title
+        self.collection = collection
+        self.vocab_path = vocab_path
+        self._qdrant_url = qdrant_url
+        self._embed_url = embed_url
+        self._embed_model = embed_model
+        self._top_k = top_k
+        self._searcher = searcher
+        # Instance attribute (not class): the description names the bound
+        # book, so the decision model's routing catalog can pick it.
+        self.description = (
+            f"Answer questions about the book '{book_title}' — its "
+            f"teachings, stories, and concepts — from excerpts retrieved "
+            f"from the ingested book. Use for any question about this "
+            f"book's content. The answer must come only from the "
+            f"retrieved excerpts; never invent book content."
+        )
+
+    def _build_searcher(self):
+        # Lazy import: keeps tools.py free of heavy rag imports for the
+        # non-RAG code path.
+        from ..config import settings
+        from ..rag.search import BookSearcher
+        return BookSearcher(
+            self.collection, self.vocab_path,
+            qdrant_url=self._qdrant_url or settings.rag_qdrant_url,
+            embed_url=self._embed_url or settings.rag_embed_url,
+            embed_model=self._embed_model or settings.rag_embed_model,
+            top_k=self._top_k or settings.rag_top_k,
+        )
+
+    async def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        query = str(arguments.get("query", "")).strip()
+        if not query:
+            raise ToolFailure("Please ask a question about the book.")
+        searcher = self._searcher
+        own_searcher = searcher is None
+        if own_searcher:
+            searcher = self._build_searcher()
+        try:
+            chunks = await searcher.search(query)
+        except Exception as exc:
+            # Collection missing/empty, Qdrant or embedder unreachable —
+            # all become user-safe ToolFailures (the loop degrades to a
+            # spoken "couldn't look that up"), never a crashed turn.
+            log.warning("book_search failed (%s): %s", self.collection, exc)
+            raise ToolFailure(
+                f"I couldn't search '{self.book_title}' just now.") from exc
+        finally:
+            if own_searcher:
+                await searcher.close()
+        if not chunks:
+            raise ToolFailure(
+                f"I couldn't find anything about that in "
+                f"'{self.book_title}'.")
+        return {
+            "book": self.book_title,
+            "query": query,
+            "chunks": chunks,
+        }
 
 
 class ToolRegistry:
