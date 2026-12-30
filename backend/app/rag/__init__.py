@@ -5,6 +5,7 @@ agent tool (AVA-37) can serve ingested books from the compose ``qdrant``
 service. Modules:
 
 - bm25:   BM25 scoring utilities (doc/query sparse vectors, vocab I/O)
+- books:  manifest catalog of ingested books (list_books / upsert_book)
 - ingest: CLI — ``python -m app.rag.ingest <book.docx>`` builds a
           ``book_<slug>`` collection (dense + BM25 vectors) plus the
           book's BM25 vocab under RAG_DATA_DIR

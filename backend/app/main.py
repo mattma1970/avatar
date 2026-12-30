@@ -12,6 +12,7 @@ from .arkit import ARKIT_SHAPES
 from .config import settings
 from .facesource import get_face_source
 from .orchestrator import WsSession
+from .rag.books import list_books
 from .tts import get_tts
 from .tts.voices import voice_list
 from .facesource.a2f_styles import (BS_CONTROLS, FACE_CONTROLS,
@@ -56,6 +57,19 @@ async def voices() -> dict:
         return {"engine": "stub", "default": "", "voices": []}
     return {"engine": "kokoro", "default": settings.tts_voice,
             "voices": voice_list()}
+
+
+@app.get("/books")
+async def books() -> list:
+    """Catalog of ingested books for the UI selector (AVA-36/38).
+
+    One entry per ingested .docx: slug, title, chunk_count, ingested_at
+    (UTC ISO), embedding_model — read from the ingest-written manifest
+    (``app.rag.books.list_books``). Empty list when nothing is ingested
+    (or the manifest is missing/corrupt — the backend never crashes on
+    the catalog).
+    """
+    return list_books()
 
 
 @app.get("/styles")
