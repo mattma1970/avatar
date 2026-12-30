@@ -188,7 +188,12 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.21.0
     volumes:
-      - ./data/qdrant_storage:/qdrant_storage
+      # qdrant's storage path is /qdrant/storage (VOLUME in the image);
+      # mounting anywhere else leaves the index on the container layer,
+      # where it is lost whenever the container is re-created (observed
+      # 2026-12-30: a plain `docker compose up -d` recreate wiped both
+      # book collections).
+      - ./data/qdrant_storage:/qdrant/storage
     healthcheck:
       # The qdrant image ships bash but no curl/wget — probe the HTTP port
       # with bash's /dev/tcp instead.
