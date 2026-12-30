@@ -474,6 +474,19 @@ body {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* Book chunks reveal their FULL text (AVA-43, --show-context parity);
+   the 2-line clamp above stays for web snippets. */
+.search-result-item p.chunk-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+/* CLI-style "Result i (score X.XXX)" prefix on chunk headings (AVA-43). */
+.search-result-item .result-meta {
+  color: #6b7280;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
 
 /* ---- composer additions: mode select + push-to-talk mic ---- */
 

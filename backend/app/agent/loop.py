@@ -412,16 +412,20 @@ class AgentLoop:
 
             executions: list[ToolExecution] = []
             for call in executable:
-                query = self._search_query(call.arguments) \
-                    if call.name == "web_search" else ""
+                # AVA-43: every search-shaped tool (web_search, book_search)
+                # takes a "query" argument — extract it for all of them so
+                # the activity UI shows the real query on every path.
+                query = self._search_query(call.arguments)
                 trace_tool_call(call)
-                if call.name == "web_search":
-                    yield AgentOutput(
-                        kind="tool_activity",
-                        tool_name=call.name,
-                        call_id=call.id,
-                        query=query,
-                        activity_status="searching")
+                # AVA-43: the in-progress indicator for every search tool
+                # (web_search AND book_search) — the bubble appears while
+                # the tool runs, then converts in place on completion.
+                yield AgentOutput(
+                    kind="tool_activity",
+                    tool_name=call.name,
+                    call_id=call.id,
+                    query=query,
+                    activity_status="searching")
 
                 task = asyncio.create_task(
                     self.tools.execute(call.name, call.arguments))
@@ -570,12 +574,15 @@ class AgentLoop:
             return []
         chunks = execution.result.get("chunks")
         if isinstance(chunks, list):
-            # book_search result (AVA-37): excerpts drive the activity UI
+            # book_search result (AVA-37): excerpts drive the activity UI;
+            # score rides along (AVA-43) so the expanded bubble can mirror
+            # the RAG CLI's "Result i (score X.XXX) | heading" rows.
             return [
                 {"title": c.get("heading_path")
                          or execution.result.get("book", ""),
                  "url": "",
-                 "snippet": c.get("text", "")}
+                 "snippet": c.get("text", ""),
+                 "score": c.get("score")}
                 for c in chunks if isinstance(c, dict)
             ][:5]
         return [

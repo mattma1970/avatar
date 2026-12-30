@@ -28,7 +28,8 @@ export interface ServerEvents {
   onAgentText?: (uttId: string, text: string) => void;
   onSearch?: (uttId: string, callId: string,
               status: "searching" | "complete" | "error", query: string,
-              results: Array<{ title: string; url: string; snippet: string }>,
+              results: Array<{ title: string; url: string; snippet: string;
+                               score?: number }>,
               tool?: string) => void;
   onEnd?: (uttId: string) => void;
   onError?: (message: string) => void;
