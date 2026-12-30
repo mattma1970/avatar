@@ -133,8 +133,13 @@ def agent_timing_msg(utt_id: str, tool: str, duration_ms: float) -> dict[str, An
 
 
 def agent_search_msg(utt_id: str, call_id: str, status: str, query: str,
-                     results: list[dict[str, str]] | None = None) -> dict[str, Any]:
-    return {
+                     results: list[dict[str, str]] | None = None,
+                     tool: str = "") -> dict[str, Any]:
+    """Search/retrieval activity for the transcript UI. ``tool`` names the
+    tool that produced it (e.g. ``book_search`` vs ``web_search``) so the
+    UI can label the activity; omitted when empty (additive field,
+    AVA-38)."""
+    msg: dict[str, Any] = {
         "type": "agent_search",
         "utt_id": utt_id,
         "call_id": call_id,
@@ -142,6 +147,9 @@ def agent_search_msg(utt_id: str, call_id: str, status: str, query: str,
         "query": query,
         "results": results or [],
     }
+    if tool:
+        msg["tool"] = tool
+    return msg
 
 
 def end_msg(utt_id: str) -> dict[str, Any]:

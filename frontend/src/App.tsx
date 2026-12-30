@@ -42,6 +42,8 @@ type TranscriptEntry =
       results: SearchResult[];
       expanded: boolean;
       status: "searching" | "complete";
+      // Tool that produced the activity (AVA-38); absent/"" = web_search.
+      tool?: string;
     };
 
 /** Drop in-flight search spinners (cancelled turn / new barge-in turn). */
@@ -101,6 +103,15 @@ export default function App() {
   // Voice selection (Kokoro voice packs; list fetched from the backend).
   const [voices, setVoices] = useState<Array<{ id: string; label: string }>>([]);
   const [voice, setVoice] = useState(() => recall("character.voice") || "");
+
+  // Book selection for chat turns (AVA-38): an ingested book slug from
+  // GET /books. When set, chat turns serve book_search bound to that book
+  // instead of web_search. Empty list -> no dropdown (unchanged behavior).
+  const [books, setBooks] = useState<Array<{ slug: string; title: string }>>([]);
+  const [book, setBook] = useState(() => recall("book.slug") || "");
+  // Refs for the mount-once websocket closures (stale-closure avoidance).
+  const bookRef = useRef(book);
+  const bookTitleRef = useRef("");
   // Actor selection (A2F motion-style presets; NIM face source only).
   const [actorStyles, setActorStyles] = useState<ActorStyle[]>([]);
   const [actor, setActor] = useState(() => recall("character.actor") || "");
@@ -301,6 +312,17 @@ export default function App() {
       })
       .catch(() => { /* backend unreachable: selector stays hidden */ });
 
+    // Book catalog for chat-turn tool routing (AVA-38). Empty list ->
+    // no dropdown; remembered slug is kept only if still offered.
+    fetch("/api/books")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: Array<{ slug: string; title: string }> | null) => {
+        if (cancelled || !Array.isArray(data) || !data.length) return;
+        setBooks(data);
+        setBook((b) => (b && data.some((x) => x.slug === b) ? b : ""));
+      })
+      .catch(() => { /* backend unreachable: selector stays hidden */ });
+
     void (async () => {
       const data = await fetchStyles();
       if (cancelled || !data) return;
@@ -325,6 +347,15 @@ export default function App() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  // Refs mirroring the book selection for the mount-once websocket
+  // closures (AVA-38): send paths read bookRef, search-activity
+  // rendering reads bookTitleRef.
+  useEffect(() => { bookRef.current = book; }, [book]);
+  useEffect(() => {
+    const entry = books.find((b) => b.slug === book);
+    bookTitleRef.current = entry ? entry.title : "";
+  }, [book, books]);
 
   /** Fetch the actor list + control catalog (also used after saving). */
   const fetchStyles = async (): Promise<LoadedStyles | null> => {
@@ -493,7 +524,7 @@ export default function App() {
           setStatus("speaking");
         }
       },
-      onSearch: (utt, callId, status, query, results) => {
+      onSearch: (utt, callId, status, query, results, tool) => {
         if (utt && utt !== uttRef.current) return; // stale utterance (barge-in)
         const id = callId || `search-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         if (status === "searching") {
@@ -503,7 +534,7 @@ export default function App() {
             if (callId && t.some((e) => e.role === "search" && e.id === id)) return t;
             return [...t, {
               role: "search", id, query, results: [], expanded: false,
-              status: "searching",
+              status: "searching", tool: tool || undefined,
             }];
           });
         } else if (status === "complete") {
@@ -525,11 +556,12 @@ export default function App() {
             if (idx < 0) {
               return [...t, {
                 role: "search", id, query, results, expanded: false,
-                status: "complete",
+                status: "complete", tool: tool || undefined,
               }];
             }
             return t.map((e, i) => i === idx && e.role === "search"
-              ? { ...e, query: query || e.query, results, status: "complete" }
+              ? { ...e, query: query || e.query, results, status: "complete",
+                  tool: tool || e.tool }
               : e);
           });
         } else {
@@ -625,7 +657,10 @@ export default function App() {
       bsMultipliers: panelDirty ? bsValues : undefined,
     };
     if (mode === "chat") {
-      uttRef.current = socketRef.current.sendChat(trimmed, opts);
+      // Book selection (AVA-38): chat turns only — the server binds
+      // book_search to this slug for the turn, replacing web_search.
+      uttRef.current = socketRef.current.sendChat(trimmed,
+        { ...opts, book: book || undefined });
       setTranscript((t) => [
         ...withoutSearching(t),
         { role: "user", text: trimmed },
@@ -678,6 +713,7 @@ export default function App() {
       style: actor || undefined,
       faceParams: panelDirty ? faceValues : undefined,
       bsMultipliers: panelDirty ? bsValues : undefined,
+      book: book || undefined,
     }) ?? null;
   };
 
@@ -845,7 +881,10 @@ export default function App() {
                   <div key={`search-${e.id}`} className="t-entry search-activity">
                     <span className="search-icon" aria-hidden>🔍</span>
                     <span className="search-text">
-                      Searching the web for <em>{e.query.slice(0, 60)}</em>…
+                      {e.tool === "book_search"
+                        ? `Searching ${bookTitleRef.current || "the book"} for `
+                        : "Searching the web for "}
+                      <em>{e.query.slice(0, 60)}</em>…
                     </span>
                     <span className="search-spinner" aria-label="searching" />
                   </div>
@@ -873,7 +912,10 @@ export default function App() {
                   <div className="search-result-header">
                     <span className="search-icon" aria-hidden>🔍</span>
                     <span className="search-text">
-                      Searched for <em>{e.query.slice(0, 60)}</em>
+                      {e.tool === "book_search"
+                        ? `Searched ${bookTitleRef.current || "the book"} for `
+                        : "Searched for "}
+                      <em>{e.query.slice(0, 60)}</em>
                       <span className="search-count">
                         {" "}· {e.results.length} result{e.results.length === 1 ? "" : "s"}
                       </span>
@@ -886,14 +928,19 @@ export default function App() {
                     <div className="search-result-list">
                       {e.results.map((r, ri) => (
                         <div key={ri} className="search-result-item">
-                          <a
-                            href={r.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(ev) => ev.stopPropagation()}
-                          >
-                            {r.title || r.url}
-                          </a>
+                          {r.url ? (
+                            <a
+                              href={r.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(ev) => ev.stopPropagation()}
+                            >
+                              {r.title || r.url}
+                            </a>
+                          ) : (
+                            // book_search chunk: heading path, no URL (AVA-38)
+                            <span className="result-title">{r.title}</span>
+                          )}
                           {r.snippet && <p>{r.snippet}</p>}
                         </div>
                       ))}
@@ -971,6 +1018,24 @@ export default function App() {
               >
                 {voices.map((v) => (
                   <option key={v.id} value={v.id}>{v.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {books.length > 0 && (
+            <label>
+              Book:{" "}
+              <select
+                value={book}
+                title="When a book is selected, chat answers search that book (book_search) instead of the web"
+                onChange={(e) => {
+                  setBook(e.target.value);
+                  remember("book.slug", e.target.value);
+                }}
+              >
+                <option value="">Web search (default)</option>
+                {books.map((b) => (
+                  <option key={b.slug} value={b.slug}>{b.title}</option>
                 ))}
               </select>
             </label>

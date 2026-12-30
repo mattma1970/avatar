@@ -459,6 +459,11 @@ body {
 .search-result-item a:hover {
   text-decoration: underline;
 }
+/* Non-link result title (book_search chunks have no URL — AVA-38). */
+.search-result-item .result-title {
+  color: #7ec8e3;
+  font-weight: 500;
+}
 .search-result-item p {
   margin: 4px 0 0;
   color: #9ca3af;

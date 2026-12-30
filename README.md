@@ -158,13 +158,14 @@ WebSocket `/ws`, JSON text frames:
 | Dir | Type | Payload |
 |---|---|---|
 | C→S | `speak` | `{text, utt_id?, voice?, style?, face_params?, bs_multipliers?}` — voice = Kokoro pack id (`GET /voices`), style = A2F motion preset (`GET /styles`); `face_params`/`bs_multipliers` = tuning-panel slider overlay (clamped to the `GET /styles` control catalog, applied from the next sentence; absent = preset only). Unknown ids/keys are dropped with a server-side warning |
-| C→S | `chat` | same fields as `speak`, plus optional per-request `thinking: true\|false`, or a leading `/thinking` / `/nothinking` directive in `text` (stripped before routing/history) — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating. `thinking` is forwarded to llama.cpp as `chat_template_kwargs.enable_thinking`; it only changes behavior on models whose chat template has a thinking switch (the default LFM2-8B-A1B has none) |
+| C→S | `chat` | same fields as `speak`, plus optional per-request `thinking: true\|false`, or a leading `/thinking` / `/nothinking` directive in `text` (stripped before routing/history), and optional `book` (slug from `GET /books` — the turn serves `book_search` bound to that book **instead of** `web_search`; unknown slugs are ignored with a server-side warning) — the text goes to the avatar's LLM instead; the reply streams back as ordinary utterance messages, one sentence at a time, while the LLM is still generating. `thinking` is forwarded to llama.cpp as `chat_template_kwargs.enable_thinking`; it only changes behavior on models whose chat template has a thinking switch (the default LFM2-8B-A1B has none) |
 | C→S | `cancel` | barge-in |
 | S→C | `begin` | `{utt_id, sample_rate, shapes: ARKit52}` |
 | S→C | `sentence` | `{utt_id, index, duration_ms, audio_b64}` (WAV, 16-bit PCM mono) |
 | S→C | `face` | `{utt_id, t_ms, w: [52 floats]}` index-aligned to `shapes` |
 | S→C | `state` | `{state: thinking\|speaking\|idle}` |
 | S→C | `agent_text` | `{utt_id, text}` — one completed LLM sentence (chat mode; for the transcript UI) |
+| S→C | `agent_search` | `{utt_id, call_id, status: searching\|complete\|error, query, results: [{title, url, snippet}], tool?}` — retrieval activity for the transcript; `tool` names the producing tool (`book_search` vs `web_search`), omitted when empty |
 | S→C | `end` | `{utt_id}` |
 | S→C | `error` | `{message}` |
 
