@@ -30,6 +30,7 @@ from . import protocol as P
 from .agent import (
     AgentLoop,
     AgentTrace,
+    ForcedToolClassifier,
     LLMClient,
     LLMUnavailable,
     build_intent_classifier,
@@ -250,16 +251,24 @@ class WsSession:
 
         book_entry = self._resolve_book(book)
         tools = self._turn_tools(book_entry)
+        book_title = (
+            str(book_entry.get("title") or book_entry.get("slug"))
+            if book_entry else None)
         # Tool routing (AVA-32): INTENT_CLASSIFIER selects the decision
         # model (default) or the regex classifier; the classifier holds
         # THIS turn's registry so its choice list always matches the
-        # registered tools.
-        self.agent = AgentLoop(
-            self.llm, tools,
-            classifier=build_intent_classifier(
+        # registered tools. Book turns FORCE the RAG tool (AVA-44): once
+        # a book is selected the classifier is bypassed entirely —
+        # book_search runs on every turn, so author/metadata questions
+        # can never be mis-routed to "no tool".
+        classifier = (
+            ForcedToolClassifier("book_search", source="book_selected")
+            if book_entry else
+            build_intent_classifier(
                 settings.intent_classifier, tools,
                 decision_model_url=settings.decision_model_url,
                 timeout_s=settings.decision_model_timeout_s))
+        self.agent = AgentLoop(self.llm, tools, classifier=classifier)
 
         trace = AgentTrace(utt_id)
         trace.emit("turn_start", kind="chat", user_text=user_text,
@@ -268,12 +277,15 @@ class WsSession:
                    history_messages=len(self._history))
         self._history.append({"role": "user", "content": user_text})
         persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
-        # A book selection replaces web search: don't advertise web
-        # search capability the turn can't use.
+        # A book selection replaces web search: use the book_search
+        # prompt stack naming the selected book (AVA-44) instead of
+        # advertising web_search instructions for a tool that is not
+        # registered.
         system_messages = build_system_messages(
             persona,
             search_available=bool(settings.firecrawl_api_key)
-            and book_entry is None)
+            and book_entry is None,
+            book_title=book_title)
         if self._last_search:
             system_messages.append({
                 "role": "system",

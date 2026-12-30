@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -11,6 +12,34 @@ from typing import Any, Protocol
 import httpx
 
 log = logging.getLogger(__name__)
+
+
+# AVA-44: metadata questions about the selected book ("Who wrote",
+# "what is the title of this book?") name the book only implicitly. Their
+# generic wording matches chapters ("wrote" appears in stories) instead of
+# the title page/About the Author chunk; appending the bound book title
+# makes hybrid retrieval surface those chunks first.
+_METADATA_QUERY_RE = re.compile(
+    r"\b(?:author|authors?|wrote|written|writer|title|titled|"
+    r"published|publisher|publication|copyright|isbn|edition|"
+    r"book\s+called|this\s+book\s+called)\b",
+    re.IGNORECASE,
+)
+
+
+def _augment_book_query(query: str, book_title: str) -> str:
+    """Return the retrieval query, naming the book for metadata questions.
+
+    Content questions are left untouched (appending the title would make
+    the title page outrank the relevant chapters). Queries that already
+    name the book are left untouched too.
+    """
+    title = (book_title or "").strip()
+    if not title or title.lower() in query.lower():
+        return query
+    if not _METADATA_QUERY_RE.search(query):
+        return query
+    return f"{query} {title}"
 
 
 class Tool(Protocol):
@@ -205,6 +234,7 @@ class BookSearch:
         query = str(arguments.get("query", "")).strip()
         if not query:
             raise ToolFailure("Please ask a question about the book.")
+        query = _augment_book_query(query, self.book_title)
         searcher = self._searcher
         own_searcher = searcher is None
         if own_searcher:

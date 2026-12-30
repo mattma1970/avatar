@@ -795,6 +795,37 @@ class DecisionModelClassifier(IntentClassifier):
         return "\n".join(lines)
 
 
+# ---- deterministic tool forcing (AVA-44) -------------------------------------
+
+class ForcedToolClassifier(IntentClassifier):
+    """Route EVERY turn to one fixed registered tool.
+
+    Selected-book turns (AVA-44): once the user selects a book in the UI,
+    the RAG tool MUST run on every turn — no decision-model call, no
+    smalltalk exemption, no ambiguity about whether the question is
+    "about the book's content" (the live bug: "who is the author of this
+    book" was classified exempt and answered from memory/refusal). The
+    agent loop prefixes ``prompt_hint`` and forces the tool call; if the
+    chat LLM refuses, the loop's enforcement path executes the tool with
+    derived arguments. The result is always a RAG activity bubble and an
+    excerpts-grounded answer.
+    """
+
+    def __init__(self, tool_name: str, *,
+                 source: str = "forced_tool"):
+        self.tool_name = tool_name
+        self.source = source
+
+    async def classify(self, text: str, messages: list[dict]) -> IntentResult:
+        return IntentResult(
+            intent=self.tool_name,
+            needs_search=True,
+            suggested_tool=self.tool_name,
+            prompt_hint=DecisionModelClassifier._HINT_TEMPLATE.format(
+                tool=self.tool_name),
+            source=self.source)
+
+
 # ---- the no-tool implementation (AVA-39) -------------------------------------
 
 class NoToolClassifier(IntentClassifier):
@@ -844,7 +875,8 @@ def build_intent_classifier(
                 "answers directly")
             return NoToolClassifier()
         return DecisionModelClassifier(
-            decision_model_url, tools, timeout_s=timeout_s, transport=transport)
+            decision_model_url, tools, timeout_s=timeout_s,
+            transport=transport)
     log.warning(
         "unknown INTENT_CLASSIFIER %r; turns will route with no tool — "
         "the main LLM answers directly", choice)

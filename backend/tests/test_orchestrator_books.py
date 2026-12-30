@@ -71,5 +71,92 @@ class TurnToolsTests(unittest.TestCase):
                          "untitled-book")
 
 
+class BookTurnWiringTests(unittest.IsolatedAsyncioTestCase):
+    """AVA-44: a selected book FORCES book_search (decision model bypassed)
+    and uses the book-aware prompt stack; web turns keep the unchanged
+    classifier + web_search prompt path."""
+
+    async def _run_chat(self, book_entry):
+        session = WsSession.__new__(WsSession)
+        session.llm = object()  # non-None; the utterance loop is mocked
+        session._history = []
+        session._last_search = None
+        session.ws = mock.MagicMock()
+        captured = {"build_classifier_called": False}
+
+        def fake_build_classifier(choice, tools, **kwargs):
+            captured["build_classifier_called"] = True
+            captured["classifier_kwargs"] = kwargs
+            captured["tools"] = tools
+            return mock.MagicMock()
+
+        def fake_build_system_messages(persona, **kwargs):
+            captured["prompt_kwargs"] = kwargs
+            return []
+
+        with mock.patch.object(
+                WsSession, "_resolve_book", return_value=book_entry), \
+             mock.patch("app.orchestrator.build_intent_classifier",
+                        side_effect=fake_build_classifier), \
+             mock.patch("app.orchestrator.build_system_messages",
+                        side_effect=fake_build_system_messages), \
+             mock.patch.object(WsSession, "_run_utterance",
+                               new=mock.AsyncMock()), \
+             mock.patch("app.orchestrator.settings") as settings:
+            settings.llm_system_prompt = "Character persona."
+            settings.llm_history_messages = 10
+            settings.intent_classifier = "decision_model"
+            settings.decision_model_url = "http://decision-model:8000"
+            settings.decision_model_timeout_s = 2.0
+            settings.firecrawl_api_key = "fc-test"
+            settings.firecrawl_timeout_s = 12.0
+            settings.rag_data_dir = "/data"
+            await session._chat(
+                "utt-1", "Who wrote", None,
+                book=book_entry and book_entry.get("slug"))
+        return captured, session
+
+    async def test_book_turn_forces_book_search_and_uses_book_prompts(self):
+        from app.agent.classifier import ForcedToolClassifier
+
+        captured, session = await self._run_chat({
+            "slug": "the-buddha-for-modern-minds",
+            "title": "The Buddha for Modern Minds",
+        })
+        # Decision model is NOT consulted: the classifier is the forced one.
+        self.assertFalse(captured["build_classifier_called"])
+        classifier = session.agent.classifier
+        self.assertIsInstance(classifier, ForcedToolClassifier)
+        self.assertEqual(classifier.tool_name, "book_search")
+        self.assertEqual(classifier.source, "book_selected")
+        result = await classifier.classify(
+            "Who wrote", [{"role": "user", "content": "Who wrote"}])
+        self.assertTrue(result.needs_search)
+        self.assertEqual(result.suggested_tool, "book_search")
+        self.assertEqual(
+            result.prompt_hint,
+            "Use the 'book_search' to answer the following question.")
+        self.assertEqual(
+            list(session.agent.tools.descriptions), ["book_search"])
+
+        prompt_kwargs = captured["prompt_kwargs"]
+        self.assertEqual(prompt_kwargs["book_title"],
+                         "The Buddha for Modern Minds")
+        self.assertIs(prompt_kwargs["search_available"], False)
+
+    async def test_web_turn_keeps_classifier_and_web_prompts(self):
+        captured, session = await self._run_chat(None)
+        self.assertTrue(captured["build_classifier_called"])
+        self.assertEqual(
+            list(captured["tools"].descriptions), ["web_search"])
+        prompt_kwargs = captured["prompt_kwargs"]
+        self.assertIsNone(prompt_kwargs["book_title"])
+        self.assertIs(prompt_kwargs["search_available"], True)
+        self.assertIsNotNone(session.agent)
+        self.assertEqual(
+            captured["classifier_kwargs"]["decision_model_url"],
+            "http://decision-model:8000")
+
+
 if __name__ == "__main__":
     unittest.main()

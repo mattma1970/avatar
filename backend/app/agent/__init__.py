@@ -17,6 +17,7 @@ All drive the same loop.
 
 from .classifier import (
     DecisionModelClassifier,
+    ForcedToolClassifier,
     IntentClassifier,
     IntentResult,
     NoToolClassifier,
@@ -30,6 +31,7 @@ from .trace import AgentTrace
 __all__ = [
     "AgentLoop", "AgentOutput", "AgentTrace", "LLMClient", "LLMUnavailable",
     "sentences_from_deltas",
-    "DecisionModelClassifier", "IntentClassifier", "IntentResult",
-    "NoToolClassifier", "RegexClassifier", "build_intent_classifier",
+    "DecisionModelClassifier", "ForcedToolClassifier", "IntentClassifier",
+    "IntentResult", "NoToolClassifier", "RegexClassifier",
+    "build_intent_classifier",
 ]

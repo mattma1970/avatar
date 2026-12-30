@@ -18,7 +18,11 @@ from unittest import mock
 import httpx
 from qdrant_client.models import Fusion, FusionQuery
 
-from app.agent.classifier import IntentClassifier, IntentResult
+from app.agent.classifier import (
+    ForcedToolClassifier,
+    IntentClassifier,
+    IntentResult,
+)
 from app.agent.loop import AgentLoop
 from app.agent.llm_client import LLMEvent, ToolCall
 from app.agent.prompts import BOOK_GROUNDING_PROMPT
@@ -44,7 +48,8 @@ class FakeLLM:
 
     async def stream_events(self, messages, tools=None, trace=None,
                             call_id="", tool_choice=None, **kwargs):
-        self.calls.append({"messages": list(messages), "tools": tools})
+        self.calls.append({"messages": list(messages), "tools": tools,
+                           "tool_choice": tool_choice})
         events = self.responses.pop(0)
         for event in events:
             yield event
@@ -127,6 +132,36 @@ class BookSearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"book": "My Book",
                                   "query": "what is the book?",
                                   "chunks": chunks})
+
+    async def test_metadata_question_is_augmented_with_the_book_title(self):
+        # AVA-44: forced book turns run book_search with the user's words
+        # (or the LLM's short query) — "Who wrote" must still retrieve the
+        # title page, so metadata questions name the bound book. Content
+        # questions are not diluted by the title.
+        seen = []
+
+        class S:
+            async def search(self, query):
+                seen.append(query)
+                return [{"heading_path": "", "chunk_index": 0,
+                         "text": "Lenorë Lambert", "score": 1.0}]
+
+        tool = BookSearch("The Buddha for Modern Minds", "book_x", "/x",
+                          searcher=S())
+        result = await tool.execute({"query": "Who wrote"})
+        await tool.execute({"query": "who is the author of this book"})
+        await tool.execute({"query": "What is the title of this book?"})
+        await tool.execute({"query": "Who wrote The Buddha for Modern Minds"})
+        await tool.execute({"query": "What does the book say about attachment?"})
+
+        self.assertEqual(seen, [
+            "Who wrote The Buddha for Modern Minds",
+            "who is the author of this book The Buddha for Modern Minds",
+            "What is the title of this book? The Buddha for Modern Minds",
+            "Who wrote The Buddha for Modern Minds",
+            "What does the book say about attachment?",
+        ])
+        self.assertEqual(result["query"], seen[0])
 
     async def test_parameters_expose_query_only(self):
         tool = BookSearch("B", "book_b", "/x")
@@ -251,6 +286,50 @@ class GroundingPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output[-1].text, "It says suffering has a cause.")
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(llm.calls[1]["messages"][-1]["role"], "tool")
+
+    async def test_forced_classifier_runs_book_search_for_metadata_question(self):
+        # AVA-44: with a book selected the orchestrator uses
+        # ForcedToolClassifier — book_search runs on every turn, even when
+        # the chat LLM refuses the forced handoff (the live "Who wrote" bug:
+        # decision model said no tool, no activity, "I can't verify the
+        # author"). The refusal is never spoken; chunks + activity + grounded
+        # answer come from the tool.
+        tool = FakeBookTool(chunks=[{
+            "heading_path": "About the Author",
+            "chunk_index": 1,
+            "text": "Lenorë Lambert is a secular dharma teacher.",
+            "score": 0.83,
+        }])
+        llm = FakeLLM([
+            [LLMEvent(kind="text", text="I can't verify the author.")],
+            [LLMEvent(
+                kind="text",
+                text="The author is Lenorë Lambert (About the Author).")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=ForcedToolClassifier(
+                "book_search", source="book_selected"))
+
+        output = [event async for event in loop.stream([
+            {"role": "system",
+             "content": "A book is selected for this chat."},
+            {"role": "user", "content": "Who wrote"},
+        ])]
+
+        self.assertEqual(tool.calls, [{"query": "Who wrote"}])
+        activity = [e for e in output if e.kind == "tool_activity"]
+        self.assertEqual(
+            [e.activity_status for e in activity], ["searching", "complete"])
+        self.assertEqual(activity[-1].tool_name, "book_search")
+        self.assertEqual(activity[-1].results[0]["title"], "About the Author")
+        self.assertEqual(output[-1].text,
+                         "The author is Lenorë Lambert (About the Author).")
+        self.assertEqual(
+            llm.calls[0]["tool_choice"],
+            {"type": "function", "function": {"name": "book_search"}})
+        self.assertNotIn("I can't verify the author.",
+                         [e.text for e in output if e.kind == "speech"])
 
     async def test_non_book_turn_has_no_grounding_line(self):
         class FakeTool:
