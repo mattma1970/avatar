@@ -61,6 +61,12 @@ docker compose up --build
 # frontend: http://localhost:8080   backend: http://localhost:8000/health
 ```
 
+**Full stack including the face NIM** (one command — also starts NVIDIA's
+external Audio2Face-3D quick-start stack and verifies everything):
+```bash
+scripts/up.sh
+```
+
 **Fresh-install notes (one command pulls/starts everything except the NIM):**
 - `docker compose up` automatically PULLS the `llm` image
   (`ghcr.io/ggml-org/llama.cpp:server-cuda`) — there is no Dockerfile for
@@ -72,7 +78,9 @@ docker compose up --build
   quick-start stack, ~36 GB + NGC_API_KEY + one-shot TRT engine gen).
   Without it the app still runs: chat/voice/LLM work and the face source
   falls back to the phoneme control group. To add it, follow
-  `scripts/SWITCHOVER.md`, then `.env` already pins the NIM settings.
+  `scripts/SWITCHOVER.md`, then `.env` already pins the NIM settings —
+  or just run `scripts/up.sh`, which starts this stack AND the NIM
+  (needs `NGC_API_KEY` in the environment).
 - Optional pre-fetch: `docker compose pull llm`.
 
 Notes:
