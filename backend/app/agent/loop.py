@@ -53,6 +53,18 @@ class AgentLoop:
     future RAG-aware classifier all implement the same interface.
     """
 
+    # System message for the router-decided TOOL-CALL request only (the
+    # answer request keeps the full persona stack). LFM2-8B has a
+    # trained-in "I can't access real-time data" refusal prior that even
+    # prompt-level tool_choice forcing cannot beat (live-verified on a
+    # stock-price question) — this targets that prior directly, and the
+    # enforcement path below catches whatever still refuses.
+    _TOOL_CALL_SYSTEM_PROMPT = (
+        "You are a tool-calling assistant. Your tools are real and are "
+        "executed by the system. When instructed to use a tool, emit the "
+        "tool call — never claim you cannot access real-time, current, or "
+        "external information, and do not answer with text instead.")
+
     def __init__(self, llm: LLMClient, tools: ToolRegistry,
                  classifier: IntentClassifier | None = None,
                  max_tool_calls: int = 4,
@@ -245,16 +257,19 @@ class AgentLoop:
 
             llm_calls += 1
             llm_call_id = f"llm-{llm_calls}"
-            # Router-decided tool calls go out LEAN: just the prefixed
-            # user message. Live-verified (AVA-32): the persona system
-            # stack makes this model speak instead of emitting the
-            # forced call — writing tool arguments needs no persona. The
-            # answer request below uses the full stack (persona +
-            # policies + history + tool results).
+            # Router-decided tool calls go out LEAN: an anti-refusal
+            # system line plus the prefixed user message. Live-verified
+            # (AVA-32): the persona system stack makes this model speak
+            # instead of emitting the forced call — writing tool
+            # arguments needs no persona. The answer request below uses
+            # the full stack (persona + policies + history + results).
             request_messages = working
             if forced_tool_choice is not None:
                 request_messages = [
-                    m for m in working if m.get("role") == "user"][-1:]
+                    {"role": "system",
+                     "content": self._TOOL_CALL_SYSTEM_PROMPT},
+                    *[m for m in working if m.get("role") == "user"][-1:],
+                ]
             async def deltas() -> AsyncIterator[str]:
                 nonlocal requested
                 async for event in self.llm.stream_events(
@@ -266,8 +281,38 @@ class AgentLoop:
                     elif event.kind == "tool_calls":
                         requested = event.tool_calls
 
+            forced = forced_tool_choice is not None
             async for sentence in sentences_from_deltas(deltas()):
+                if forced:
+                    # A forced request answering with text is a refusal
+                    # ("I can't access real-time data") — never the
+                    # answer. Drop it: the enforcement below runs the
+                    # routed tool instead of speaking the refusal.
+                    continue
                 yield speech(sentence, "answer")
+
+            if forced and not requested:
+                # Enforcement (AVA-32): the router already decided this
+                # tool; a refused handoff must not turn into a spoken
+                # "I can't look that up". Execute the tool directly with
+                # a derived argument and answer from the results.
+                fallback = self._fallback_tool_arguments(
+                    intent.suggested_tool, user_text)
+                if fallback is None:
+                    trace.emit("tool_enforcement",
+                               tool=intent.suggested_tool,
+                               outcome="no_derivable_arguments")
+                    yield speech("I couldn't look that up just now.", "answer")
+                    return
+                trace.emit("tool_enforcement",
+                           tool=intent.suggested_tool,
+                           outcome="executed_with_derived_arguments",
+                           arguments=fallback)
+                requested = (ToolCall(
+                    id=f"call_{uuid.uuid4().hex}",
+                    name=intent.suggested_tool,
+                    arguments=json.dumps(fallback)),)
+
             # Tool forcing applies to the first request of the routed
             # turn only; follow-ups (with results in context) choose freely.
             forced_tool_choice = None
@@ -345,6 +390,29 @@ class AgentLoop:
                         tool_name=call.name,
                         call_id=call.id,
                         duration_ms=execution.duration_ms)
+
+    def _fallback_tool_arguments(self, tool_name: str,
+                                 user_text: str) -> dict | None:
+        """Derive executable arguments for a tool whose handoff the LLM
+        refused (AVA-32 enforcement): fill the tool's first required
+        string parameter (any string parameter when none is required)
+        with the user's message, cleaned like a search query. Returns
+        None when the tool declares no string parameter — nothing
+        derivable, so the turn fails safely instead."""
+        schema = next(
+            (t["function"] for t in self.tools.schemas
+             if t["function"]["name"] == tool_name), None)
+        if not schema:
+            return None
+        parameters = schema.get("parameters") or {}
+        properties = parameters.get("properties") or {}
+        required = parameters.get("required") or []
+        for name in [*required, *properties]:
+            prop = properties.get(name)
+            if isinstance(prop, dict) and prop.get("type") == "string":
+                query = RegexClassifier._clean_search_query(user_text)
+                return {name: query or user_text.strip()}
+        return None
 
     @staticmethod
     def _search_results(execution: ToolExecution) -> list[dict[str, str]]:

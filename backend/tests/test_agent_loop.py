@@ -20,7 +20,9 @@ class FixedClassifier(IntentClassifier):
 class FakeTool:
     name = "web_search"
     description = "Search web"
-    parameters = {"type": "object"}
+    parameters = {"type": "object",
+                  "properties": {"query": {"type": "string"}},
+                  "required": ["query"]}
 
     def __init__(self):
         self.calls = []
@@ -261,14 +263,19 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             [{"role": "system", "content": "persona"},
              {"role": "user", "content": "What's the weather now?"}])]
 
-        # The first LLM request is LEAN — only the prefixed user message
-        # (the persona stack makes a weak tool-caller speak instead of
-        # emitting the forced call; live-verified AVA-32) — with the
-        # original text intact and no tool result yet.
+        # The first LLM request is LEAN — the anti-refusal tool-calling
+        # system line plus the prefixed user message (the persona stack
+        # makes a weak tool-caller speak instead of emitting the forced
+        # call; live-verified AVA-32) — with the original text intact
+        # and no tool result yet.
         first_messages = llm.calls[0]["messages"]
-        self.assertEqual(len(first_messages), 1)
+        self.assertEqual(len(first_messages), 2)
         self.assertEqual(
-            first_messages[-1],
+            first_messages[0],
+            {"role": "system",
+             "content": AgentLoop._TOOL_CALL_SYSTEM_PROMPT})
+        self.assertEqual(
+            first_messages[1],
             {"role": "user",
              "content": ("Use the 'web_search' to answer the following "
                          "question.\n\nWhat's the weather now?")})
@@ -344,6 +351,80 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "content": "What's the weather in Paris?"})
         self.assertEqual(tool.calls, [])
         self.assertEqual(output[-1].text, "No lookup needed.")
+
+    async def test_refused_tool_handoff_is_enforced_not_spoken(self):
+        # AVA-32 enforcement: the router decided web_search but the LLM
+        # refused the forced call with text ("I can't access real-time
+        # data") — live-verified on a stock-price question. The refusal
+        # must never be spoken; the tool runs with a derived query and
+        # the answer comes from the results.
+        tool = FakeTool()
+        llm = FakeLLM([
+            [LLMEvent(kind="text", text=(
+                "I can't access real-time financial data or live stock "
+                "prices."))],
+            [LLMEvent(kind="text", text="Nvidia trades around $180.")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="web_search", needs_search=True,
+                suggested_tool="web_search",
+                prompt_hint="Use the 'web_search' to answer the following question.",
+                source="decision_model")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user",
+              "content": "What's the current share price of Nvidia?"}])]
+
+        spoken = [event.text for event in output if event.kind == "speech"]
+        self.assertFalse(any("can't access" in text for text in spoken))
+        self.assertEqual(tool.calls, [{"query":
+                                       "the current share price of Nvidia"}])
+        self.assertEqual(
+            [(event.kind, event.segment) for event in output],
+            [
+                ("tool_activity", "answer"),
+                ("speech", "progress"),
+                ("tool_activity", "answer"),
+                ("tool_timing", "answer"),
+                ("speech", "answer"),
+            ])
+        self.assertEqual(output[-1].text, "Nvidia trades around $180.")
+        # The answer request carries the tool result; the refusal turn
+        # produced exactly one LLM request before it.
+        self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(llm.calls[1]["messages"][-1]["role"], "tool")
+        self.assertIsNone(llm.calls[1]["tool_choice"])
+
+    async def test_enforcement_without_derivable_arguments_fails_safely(self):
+        class IntegerTool:
+            name = "counter"
+            description = "Count things"
+            parameters = {"type": "object",
+                          "properties": {"count": {"type": "integer"}}}
+
+            async def execute(self, arguments):
+                return {}
+
+        llm = FakeLLM([
+            [LLMEvent(kind="text", text="I refuse to call tools.")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([IntegerTool()]),
+            classifier=FixedClassifier(IntentResult(
+                intent="counter", needs_search=True,
+                suggested_tool="counter",
+                prompt_hint="Use the 'counter' to answer the following question.",
+                source="decision_model")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "Count to five"}])]
+
+        self.assertEqual(
+            [event.text for event in output if event.kind == "speech"],
+            ["I couldn't look that up just now."])
+        self.assertEqual(len(llm.calls), 1)
 
 
 if __name__ == "__main__":
