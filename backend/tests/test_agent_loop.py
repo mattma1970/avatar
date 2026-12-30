@@ -36,8 +36,9 @@ class FakeLLM:
         self.calls = []
 
     async def stream_events(self, messages, tools=None,
-                            trace=None, call_id=""):
-        self.calls.append({"messages": list(messages), "tools": tools})
+                            trace=None, call_id="", tool_choice=None):
+        self.calls.append({"messages": list(messages), "tools": tools,
+                           "tool_choice": tool_choice})
         events = self.responses.pop(0)
         for event in events:
             yield event
@@ -257,10 +258,13 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
                 confidence=0.95, source="decision_model")))
 
         output = [event async for event in loop.stream(
-            [{"role": "user", "content": "What's the weather now?"}])]
+            [{"role": "system", "content": "persona"},
+             {"role": "user", "content": "What's the weather now?"}])]
 
-        # The first LLM request is the ONLY user message, prefixed with
-        # the hint, with the original text intact — no tool result yet.
+        # The first LLM request is LEAN — only the prefixed user message
+        # (the persona stack makes a weak tool-caller speak instead of
+        # emitting the forced call; live-verified AVA-32) — with the
+        # original text intact and no tool result yet.
         first_messages = llm.calls[0]["messages"]
         self.assertEqual(len(first_messages), 1)
         self.assertEqual(
@@ -270,11 +274,24 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
                          "question.\n\nWhat's the weather now?")})
         # The tool executed with the LLM's arguments (no pre-execution).
         self.assertEqual(tool.calls, [{"query": "current weather"}])
+        # The answer request carries the full stack: persona system,
+        # prefixed user, assistant tool call, tool result.
+        followup = llm.calls[1]["messages"]
+        self.assertEqual(followup[0], {"role": "system", "content": "persona"})
         self.assertEqual(
-            llm.calls[1]["messages"][-1]["tool_call_id"], "call-1")
-        # The LLM was offered the tool schema on the first call.
+            followup[-1]["tool_call_id"], "call-1")
+        self.assertEqual(followup[-2]["tool_calls"][0]["id"], "call-1")
+        # The LLM was offered the tool schema on the first call, FORCED
+        # to the router's decision (prompt hint alone was not enough for
+        # the live model), then free to answer on the second call.
         self.assertEqual(
             llm.calls[0]["tools"][0]["function"]["name"], "web_search")
+        self.assertEqual(
+            llm.calls[0]["tool_choice"],
+            {"type": "function", "function": {"name": "web_search"}})
+        # Follow-up requests choose freely (the client turns None into
+        # "auto" when tools are offered).
+        self.assertIsNone(llm.calls[1]["tool_choice"])
         self.assertEqual(
             [(event.kind, event.segment) for event in output],
             [

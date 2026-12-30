@@ -50,12 +50,19 @@ class LLMClient:
     async def stream_events(self, messages: list[dict],
                             tools: list[dict] | None = None,
                             trace: AgentTrace | None = None,
-                            call_id: str = "") -> AsyncIterator[LLMEvent]:
+                            call_id: str = "",
+                            tool_choice: dict | str | None = None
+                            ) -> AsyncIterator[LLMEvent]:
         """Yield text/reasoning immediately or one completed tool-call event.
 
         The configured model has been verified to emit text-only and tool-only
         responses. Fail closed if a provider mixes the two: text may already
         have reached speech and cannot be retracted.
+
+        ``tool_choice`` forces a specific function call (OpenAI dict form)
+        for this request — used when a router (AVA-32 decision model) has
+        already decided the tool; the model still writes the arguments.
+        Defaults to "auto" whenever tools are offered.
 
         When ``trace`` is enabled, emits `llm_request` / `llm_response` JSON
         events with the full input messages and response text, reasoning
@@ -73,7 +80,7 @@ class LLMClient:
         }
         if tools:
             payload["tools"] = tools
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = tool_choice or "auto"
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         if trace is not None:
             trace.emit(

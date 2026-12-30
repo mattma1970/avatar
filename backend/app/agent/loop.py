@@ -127,6 +127,7 @@ class AgentLoop:
         # calling — no pre-execution (the catalog will grow past
         # web_search, and executable arguments are the LLM's job). The
         # regex path below keeps its pre-execution behavior.
+        forced_tool_choice: dict | None = None
         if intent.prompt_hint and intent.suggested_tool:
             available = {t["function"]["name"] for t in self.tools.schemas}
             if intent.suggested_tool not in available:
@@ -144,6 +145,15 @@ class AgentLoop:
                                     f"{intent.prompt_hint}\n\n{content}",
                             }
                         break
+                # The router already decided the tool; force the call on
+                # the FIRST LLM request so a weak tool-caller cannot
+                # answer from memory instead (live-verified: LFM2-8B
+                # ignored the prefix alone). The model still writes the
+                # arguments; later requests return to "auto".
+                forced_tool_choice = {
+                    "type": "function",
+                    "function": {"name": intent.suggested_tool},
+                }
 
         if intent.needs_search and intent.search_query:
             # ---- pre-classifier says search: fire immediately ---------
@@ -235,11 +245,22 @@ class AgentLoop:
 
             llm_calls += 1
             llm_call_id = f"llm-{llm_calls}"
+            # Router-decided tool calls go out LEAN: just the prefixed
+            # user message. Live-verified (AVA-32): the persona system
+            # stack makes this model speak instead of emitting the
+            # forced call — writing tool arguments needs no persona. The
+            # answer request below uses the full stack (persona +
+            # policies + history + tool results).
+            request_messages = working
+            if forced_tool_choice is not None:
+                request_messages = [
+                    m for m in working if m.get("role") == "user"][-1:]
             async def deltas() -> AsyncIterator[str]:
                 nonlocal requested
                 async for event in self.llm.stream_events(
-                        working, response_tools, trace=trace,
-                        call_id=llm_call_id):
+                        request_messages, response_tools, trace=trace,
+                        call_id=llm_call_id,
+                        tool_choice=forced_tool_choice):
                     if event.kind == "text":
                         yield event.text
                     elif event.kind == "tool_calls":
@@ -247,6 +268,9 @@ class AgentLoop:
 
             async for sentence in sentences_from_deltas(deltas()):
                 yield speech(sentence, "answer")
+            # Tool forcing applies to the first request of the routed
+            # turn only; follow-ups (with results in context) choose freely.
+            forced_tool_choice = None
 
             if not requested:
                 return
