@@ -5,6 +5,7 @@ from app.agent.classifier import IntentClassifier, IntentResult
 from app.agent.loop import AgentLoop
 from app.agent.llm_client import LLMEvent, ToolCall
 from app.agent.tools import FirecrawlSearch, ToolRegistry
+from app.agent.trace import AgentTrace
 
 
 class FixedClassifier(IntentClassifier):
@@ -38,10 +39,13 @@ class FakeLLM:
         self.calls = []
 
     async def stream_events(self, messages, tools=None,
-                            trace=None, call_id="", tool_choice=None):
+                            trace=None, call_id="", tool_choice=None,
+                            **kwargs):
         self.calls.append({"messages": list(messages), "tools": tools,
-                           "tool_choice": tool_choice})
+                           "tool_choice": tool_choice, **kwargs})
         events = self.responses.pop(0)
+        if isinstance(events, Exception):
+            raise events
         for event in events:
             yield event
 
@@ -299,6 +303,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         # Follow-up requests choose freely (the client turns None into
         # "auto" when tools are offered).
         self.assertIsNone(llm.calls[1]["tool_choice"])
+        self.assertEqual(len(llm.calls), 2)  # not a follow-up: no rewrite
         self.assertEqual(
             [(event.kind, event.segment) for event in output],
             [
@@ -396,6 +401,162 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(llm.calls[1]["messages"][-1]["role"], "tool")
         self.assertIsNone(llm.calls[1]["tool_choice"])
+
+    async def test_followup_tool_turn_rewrites_query_before_forced_call(self):
+        # AVA-32 live bug: "How has it performed over the last few months"
+        # after a Westpac price answer searched the unresolved text. A
+        # follow-up routed to a tool is first rewritten into a standalone
+        # query using the conversation; the rewritten query goes into the
+        # forced lean tool request and the tool executes with it.
+        tool = FakeTool()
+        rewritten = "Westpac share price performance last three months"
+        call = ToolCall("call-1", "web_search", json.dumps({"query": rewritten}))
+        llm = FakeLLM([
+            [LLMEvent(kind="text", text=f'"{rewritten}"')],
+            [LLMEvent(kind="tool_calls", tool_calls=(call,))],
+            [LLMEvent(kind="text", text="Westpac shares rose over that period.")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="web_search", needs_search=True,
+                suggested_tool="web_search",
+                prompt_hint="Use the 'web_search' to answer the following question.",
+                is_follow_up=True, source="decision_model")))
+        messages = [
+            {"role": "system", "content": "persona"},
+            {"role": "user", "content": "What's the current share price of Westpac?"},
+            {"role": "assistant",
+             "content": "The current share price of Westpac is about $38.50."},
+            {"role": "user",
+             "content": "How has it performed over the last few months"},
+        ]
+
+        with self.assertLogs("app.agent.trace", level="INFO") as captured:
+            output = [event async for event in loop.stream(
+                messages, trace=AgentTrace("turn-rewrite", enabled=True),
+                thinking=True)]
+
+        self.assertEqual(len(llm.calls), 3)
+        rewrite_call, forced_call, answer_call = llm.calls
+        self.assertEqual(rewrite_call["purpose"], "followup_rewrite")
+        self.assertIsNone(rewrite_call["tools"])
+        self.assertIs(rewrite_call["thinking"], False)
+        self.assertEqual(rewrite_call["temperature"], 0.0)
+        self.assertEqual(rewrite_call["max_tokens"], 128)
+        self.assertEqual(
+            [m["role"] for m in rewrite_call["messages"]],
+            ["system", "user"])
+        self.assertEqual(
+            rewrite_call["messages"][0]["content"],
+            AgentLoop._REWRITE_SYSTEM_PROMPT)
+        rewrite_prompt = rewrite_call["messages"][1]["content"]
+        self.assertIn(
+            "User: What's the current share price of Westpac?",
+            rewrite_prompt)
+        self.assertIn(
+            "Assistant: The current share price of Westpac is about $38.50.",
+            rewrite_prompt)
+        self.assertIn(
+            "Follow-up question: How has it performed over the last few months",
+            rewrite_prompt)
+
+        # Forced lean request carries the rewritten query alongside the
+        # original question; the main turn requests inherit thinking=True.
+        self.assertIs(forced_call["thinking"], True)
+        self.assertEqual(forced_call["tool_choice"], {
+            "type": "function", "function": {"name": "web_search"}})
+        forced_user = forced_call["messages"][1]["content"]
+        self.assertIn("Use the 'web_search' to answer the following question.",
+                      forced_user)
+        self.assertIn(f"Standalone search query: {rewritten}", forced_user)
+        self.assertIn(
+            "User question: How has it performed over the last few months",
+            forced_user)
+        self.assertIs(answer_call["thinking"], True)
+
+        self.assertEqual(tool.calls, [{"query": rewritten}])
+        self.assertEqual(output[-1].text,
+                         "Westpac shares rose over that period.")
+
+        events = [json.loads(record.getMessage())
+                  for record in captured.records]
+        classifier_event = next(
+            e for e in events if e["event"] == "classifier")
+        self.assertTrue(classifier_event["is_follow_up"])
+        rewrite_event = next(
+            e for e in events if e["event"] == "query_rewrite")
+        self.assertEqual(rewrite_event["outcome"], "rewritten")
+        self.assertEqual(
+            rewrite_event["original"],
+            "How has it performed over the last few months")
+        self.assertEqual(rewrite_event["rewritten"], rewritten)
+
+    async def test_followup_enforcement_uses_the_rewritten_query(self):
+        tool = FakeTool()
+        rewritten = "Westpac share price performance last three months"
+        llm = FakeLLM([
+            [LLMEvent(kind="text", text=rewritten)],
+            [LLMEvent(kind="text", text="I can't access real-time data.")],
+            [LLMEvent(kind="text", text="Westpac shares rose.")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="web_search", needs_search=True,
+                suggested_tool="web_search",
+                prompt_hint="Use the 'web_search' to answer the following question.",
+                is_follow_up=True, source="decision_model")))
+
+        output = [event async for event in loop.stream([
+            {"role": "user", "content": "What's the current share price of Westpac?"},
+            {"role": "assistant",
+             "content": "The current share price of Westpac is about $38.50."},
+            {"role": "user",
+             "content": "How has it performed over the last few months"},
+        ])]
+
+        spoken = [event.text for event in output if event.kind == "speech"]
+        self.assertFalse(any("can't access" in text for text in spoken))
+        self.assertEqual(tool.calls, [{"query": rewritten}])
+        self.assertEqual(output[-1].text, "Westpac shares rose.")
+
+    async def test_followup_rewrite_failure_falls_back_to_original_text(self):
+        tool = FakeTool()
+        call = ToolCall("call-1", "web_search",
+                        '{"query":"How has it performed recently"}')
+        llm = FakeLLM([
+            RuntimeError("rewrite unavailable"),
+            [LLMEvent(kind="tool_calls", tool_calls=(call,))],
+            [LLMEvent(kind="text", text="Here is the answer.")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="web_search", needs_search=True,
+                suggested_tool="web_search",
+                prompt_hint="Use the 'web_search' to answer the following question.",
+                is_follow_up=True, source="decision_model")))
+
+        with self.assertLogs("app.agent.trace", level="INFO") as captured:
+            _ = [event async for event in loop.stream([
+                {"role": "user", "content": "What's the current share price of Westpac?"},
+                {"role": "assistant", "content": "About $38.50."},
+                {"role": "user", "content": "How has it performed recently"},
+            ], trace=AgentTrace("turn-rewrite-fail", enabled=True))]
+
+        self.assertEqual(tool.calls, [{"query": "How has it performed recently"}])
+        forced_user = llm.calls[1]["messages"][1]["content"]
+        self.assertEqual(
+            forced_user,
+            "Use the 'web_search' to answer the following question."
+            "\n\nHow has it performed recently")
+        events = [json.loads(record.getMessage())
+                  for record in captured.records]
+        rewrite_event = next(
+            e for e in events if e["event"] == "query_rewrite")
+        self.assertEqual(rewrite_event["outcome"], "failed")
+        self.assertIsNone(rewrite_event["rewritten"])
 
     async def test_enforcement_without_derivable_arguments_fails_safely(self):
         class IntegerTool:

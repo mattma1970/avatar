@@ -51,7 +51,11 @@ class LLMClient:
                             tools: list[dict] | None = None,
                             trace: AgentTrace | None = None,
                             call_id: str = "",
-                            tool_choice: dict | str | None = None
+                            tool_choice: dict | str | None = None,
+                            thinking: bool | None = None,
+                            purpose: str | None = None,
+                            temperature: float | None = None,
+                            max_tokens: int | None = None
                             ) -> AsyncIterator[LLMEvent]:
         """Yield text/reasoning immediately or one completed tool-call event.
 
@@ -64,20 +68,35 @@ class LLMClient:
         already decided the tool; the model still writes the arguments.
         Defaults to "auto" whenever tools are offered.
 
+        ``thinking`` toggles reasoning for THIS request only by sending
+        llama.cpp's ``chat_template_kwargs.enable_thinking`` override
+        (``None`` leaves the server default untouched). Models whose
+        template has no thinking switch ignore it; models that always
+        think cannot turn it off. ``purpose`` is trace metadata only.
+
         When ``trace`` is enabled, emits `llm_request` / `llm_response` JSON
         events with the full input messages and response text, reasoning
         tokens (when the provider sends them), tool calls, finish reason and
         usage. Never logs headers or credentials.
         """
+        if max_tokens is None:
+            max_tokens = (
+                max(settings.llm_max_tokens, settings.llm_thinking_max_tokens)
+                if thinking else settings.llm_max_tokens)
+        if temperature is None:
+            temperature = (
+                settings.llm_tool_temperature if tools
+                else settings.llm_temperature)
         payload = {
             "model": self.model,
             "messages": messages,
             "stream": True,
-            "temperature": (
-                settings.llm_tool_temperature if tools
-                else settings.llm_temperature),
-            "max_tokens": settings.llm_max_tokens,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
         }
+        if thinking is not None:
+            payload["chat_template_kwargs"] = {
+                "enable_thinking": bool(thinking)}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
@@ -87,9 +106,11 @@ class LLMClient:
                 "llm_request",
                 call_id=call_id or None,
                 model=self.model,
+                purpose=purpose,
                 messages=messages,
                 tools=tools,
                 tool_choice=payload.get("tool_choice"),
+                thinking=thinking,
                 temperature=payload.get("temperature"),
                 max_tokens=payload.get("max_tokens"),
             )

@@ -65,6 +65,17 @@ class AgentLoop:
         "tool call — never claim you cannot access real-time, current, or "
         "external information, and do not answer with text instead.")
 
+    # Follow-up query rewrite (single-turn request): the forced lean call
+    # has no conversation history (multi-turn forced calls made LFM2-8B
+    # answer in text instead of emitting the forced call), and without
+    # history the model writes unresolved searches like "it performed
+    # over the last few months". A dedicated single-turn rewrite resolves
+    # pronouns/references from the conversation first.
+    _REWRITE_SYSTEM_PROMPT = (
+        "You rewrite follow-up questions into standalone web search "
+        "queries. Resolve pronouns and references using the conversation. "
+        "Reply with ONLY the search query - no quotes, no explanation.")
+
     def __init__(self, llm: LLMClient, tools: ToolRegistry,
                  classifier: IntentClassifier | None = None,
                  max_tool_calls: int = 4,
@@ -76,12 +87,15 @@ class AgentLoop:
         self.progress_text = progress_text
 
     async def stream(self, messages: list[dict],
-                     trace: AgentTrace | None = None) -> AsyncIterator[AgentOutput]:
+                     trace: AgentTrace | None = None,
+                     thinking: bool | None = None
+                     ) -> AsyncIterator[AgentOutput]:
         trace = trace or AgentTrace(enabled=False)
         outputs: list[dict[str, str]] = []
         error: str | None = None
         try:
-            async for output in self._stream(messages, trace, outputs):
+            async for output in self._stream(
+                    messages, trace, outputs, thinking=thinking):
                 yield output
         except Exception as exc:
             error = str(exc)
@@ -93,7 +107,9 @@ class AgentLoop:
                        error=error)
 
     async def _stream(self, messages: list[dict], trace: AgentTrace,
-                      outputs: list[dict[str, str]]) -> AsyncIterator[AgentOutput]:
+                      outputs: list[dict[str, str]],
+                      thinking: bool | None = None
+                      ) -> AsyncIterator[AgentOutput]:
         working = [dict(message) for message in messages]
         tool_calls_used = 0
         progress_sent = False
@@ -131,6 +147,7 @@ class AgentLoop:
                    search_query=intent.search_query,
                    suggested_tool=intent.suggested_tool,
                    prompt_hint=intent.prompt_hint,
+                   is_follow_up=intent.is_follow_up,
                    confidence=intent.confidence,
                    source=intent.source)
 
@@ -140,6 +157,7 @@ class AgentLoop:
         # web_search, and executable arguments are the LLM's job). The
         # regex path below keeps its pre-execution behavior.
         forced_tool_choice: dict | None = None
+        rewritten_query: str | None = None
         if intent.prompt_hint and intent.suggested_tool:
             available = {t["function"]["name"] for t in self.tools.schemas}
             if intent.suggested_tool not in available:
@@ -151,10 +169,20 @@ class AgentLoop:
                     if working[i].get("role") == "user":
                         content = working[i].get("content")
                         if isinstance(content, str) and content.strip():
+                            if intent.is_follow_up:
+                                rewritten_query = \
+                                    await self._rewrite_followup_query(
+                                        content, working, trace)
+                            prefixed = f"{intent.prompt_hint}\n\n{content}"
+                            if rewritten_query:
+                                prefixed = (
+                                    f"{intent.prompt_hint}\n\n"
+                                    f"Standalone search query: "
+                                    f"{rewritten_query}\n\n"
+                                    f"User question: {content}")
                             working[i] = {
                                 **working[i],
-                                "content":
-                                    f"{intent.prompt_hint}\n\n{content}",
+                                "content": prefixed,
                             }
                         break
                 # The router already decided the tool; force the call on
@@ -275,7 +303,8 @@ class AgentLoop:
                 async for event in self.llm.stream_events(
                         request_messages, response_tools, trace=trace,
                         call_id=llm_call_id,
-                        tool_choice=forced_tool_choice):
+                        tool_choice=forced_tool_choice,
+                        thinking=thinking):
                     if event.kind == "text":
                         yield event.text
                     elif event.kind == "tool_calls":
@@ -297,7 +326,7 @@ class AgentLoop:
                 # "I can't look that up". Execute the tool directly with
                 # a derived argument and answer from the results.
                 fallback = self._fallback_tool_arguments(
-                    intent.suggested_tool, user_text)
+                    intent.suggested_tool, rewritten_query or user_text)
                 if fallback is None:
                     trace.emit("tool_enforcement",
                                tool=intent.suggested_tool,
@@ -390,6 +419,89 @@ class AgentLoop:
                         tool_name=call.name,
                         call_id=call.id,
                         duration_ms=execution.duration_ms)
+
+    async def _rewrite_followup_query(
+            self, user_text: str, messages: list[dict],
+            trace: AgentTrace) -> str | None:
+        """Rewrite a follow-up into a standalone tool query using the
+        conversation, via a single-turn LLM request. Returns the cleaned
+        query, or None (caller falls back to the original user text)."""
+        conversation = self._rewrite_conversation(messages)
+        if not conversation:
+            trace.emit("query_rewrite", original=user_text, rewritten=None,
+                       outcome="skipped_no_history")
+            return None
+        prompt = (
+            f"Conversation:\n{conversation}\n\n"
+            f"Follow-up question: {user_text.strip()}\n\n"
+            "Standalone search query:")
+        parts: list[str] = []
+        try:
+            async for event in self.llm.stream_events(
+                    [{"role": "system",
+                      "content": self._REWRITE_SYSTEM_PROMPT},
+                     {"role": "user", "content": prompt}],
+                    None, trace=trace, call_id="query_rewrite",
+                    thinking=False, purpose="followup_rewrite",
+                    temperature=0.0, max_tokens=128):
+                if event.kind == "text":
+                    parts.append(event.text)
+        except Exception as exc:
+            log.warning(
+                "follow-up query rewrite failed (%s); using the original "
+                "question", exc)
+            trace.emit("query_rewrite", original=user_text, rewritten=None,
+                       outcome="failed", error=str(exc))
+            return None
+        rewritten = self._clean_rewritten_query("".join(parts))
+        if not rewritten:
+            trace.emit("query_rewrite", original=user_text, rewritten=None,
+                       outcome="empty")
+            return None
+        trace.emit("query_rewrite", original=user_text, rewritten=rewritten,
+                   outcome="rewritten")
+        return rewritten
+
+    @staticmethod
+    def _rewrite_conversation(messages: list[dict], max_turns: int = 8,
+                              max_chars: int = 800) -> str:
+        """Prior user/assistant turns as plain text for the rewrite
+        request (excludes system/tool messages and the current user turn)."""
+        last_user = None
+        for i in range(len(messages) - 1, -1, -1):
+            if messages[i].get("role") == "user":
+                last_user = i
+                break
+        if last_user is None:
+            return ""
+        turns: list[tuple[str, str]] = []
+        for message in messages[:last_user]:
+            role = message.get("role")
+            content = message.get("content")
+            if role not in ("user", "assistant"):
+                continue
+            if not isinstance(content, str) or not content.strip():
+                continue
+            text = " ".join(content.split())[:max_chars]
+            turns.append((role, text))
+        turns = turns[-max_turns:]
+        if not any(role == "assistant" for role, _ in turns):
+            return ""
+        return "\n".join(
+            f"{'User' if role == 'user' else 'Assistant'}: {text}"
+            for role, text in turns)
+
+    @staticmethod
+    def _clean_rewritten_query(text: str) -> str:
+        raw = (text or "").strip()
+        if not raw:
+            return ""
+        line = raw.splitlines()[0].strip()
+        for prefix in ("Standalone search query:", "Search query:", "Query:"):
+            if line.lower().startswith(prefix.lower()):
+                line = line[len(prefix):].strip()
+        line = line.strip(" \t\r\n\"'`“”‘’")
+        return line[:300].strip()
 
     def _fallback_tool_arguments(self, tool_name: str,
                                  user_text: str) -> dict | None:

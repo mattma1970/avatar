@@ -78,6 +78,7 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.confidence, 0.99)
         self.assertEqual(result.source, "decision_model")
         self.assertIsNone(result.search_query)
+        self.assertFalse(result.is_follow_up)
 
         # ---- request shape: one systemone call, two typed questions ----
         self.assertEqual(len(requests), 1)
@@ -159,6 +160,7 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.needs_search)
         self.assertIsNone(result.suggested_tool)
         self.assertIsNone(result.prompt_hint)
+        self.assertTrue(result.is_follow_up)
         self.assertEqual(result.confidence, 0.93)
         self.assertEqual(result.source, "decision_model")
 
@@ -195,6 +197,7 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             result.prompt_hint,
             "Use the 'web_search' to answer the following question.")
+        self.assertTrue(result.is_follow_up)
         self.assertEqual(result.source, "decision_model")
         # The state carried the conversation so both gates could judge.
         self.assertIn("Nvidia", requests[0]["state"])

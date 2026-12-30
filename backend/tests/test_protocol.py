@@ -1,6 +1,6 @@
 import unittest
 
-from app.protocol import agent_search_msg
+from app.protocol import agent_search_msg, parse_thinking_directive
 
 
 class AgentSearchProtocolTests(unittest.TestCase):
@@ -24,6 +24,26 @@ class AgentSearchProtocolTests(unittest.TestCase):
                 "snippet": "Version 2",
             }],
         })
+
+    def test_parse_thinking_directive_strips_leading_command(self):
+        cases = {
+            "/thinking What is the share price?": (
+                "What is the share price?", True),
+            "/nothinking What is the share price?": (
+                "What is the share price?", False),
+            "  /NOTHINKING: explain that": ("explain that", False),
+            "/thinking\nsummarize the results": (
+                "summarize the results", True),
+            "What is /thinking mode?": ("What is /thinking mode?", None),
+            "/thinkingish question": ("/thinkingish question", None),
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_thinking_directive(raw), expected)
+
+    def test_parse_thinking_directive_with_no_remaining_text(self):
+        self.assertEqual(parse_thinking_directive("/thinking"), ("", True))
+        self.assertEqual(parse_thinking_directive("/nothinking"), ("", False))
 
 
 if __name__ == "__main__":

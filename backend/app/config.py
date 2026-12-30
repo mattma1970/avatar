@@ -47,6 +47,11 @@ class Settings:
         "sentences, plain text only - no markdown, no lists, no emojis. "
         "Be warm, direct and a little playful."))
     llm_max_tokens: int = int(os.getenv("LLM_MAX_TOKENS", "256"))
+    # Per-request thinking mode (chat `thinking: true` or a leading
+    # `/thinking` directive) needs output headroom for reasoning tokens
+    # plus the spoken answer; only used when enabled.
+    llm_thinking_max_tokens: int = int(
+        os.getenv("LLM_THINKING_MAX_TOKENS", "1024"))
     llm_temperature: float = float(os.getenv("LLM_TEMPERATURE", "0.7"))
     # Tool-aware turns use deterministic sampling so current-fact requests
     # reliably choose a tool when instructed, without changing plain callers.

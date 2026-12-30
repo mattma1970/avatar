@@ -90,6 +90,11 @@ class IntentResult:
     # always returns 1.0 (deterministic).
     confidence: float = 1.0
 
+    # True when the classifier judged the message a follow-up referring
+    # back to earlier conversation. The agent loop uses this to rewrite
+    # the query into a standalone one before forcing a tool call.
+    is_follow_up: bool = False
+
     # Which classifier produced this result ("decision_model",
     # "decision_model_fallback_regex", "" for regex/plain doubles) —
     # surfaced in the agent trace so fallbacks are observable (AVA-24).
@@ -661,11 +666,13 @@ class DecisionModelClassifier(IntentClassifier):
         # the last two months?") still gets the tool: the chat model
         # must not fill the gap from memory.
         follow_up = answers["follow_up"]
-        if follow_up >= self.FOLLOW_UP_THRESHOLD and \
+        is_follow_up = follow_up >= self.FOLLOW_UP_THRESHOLD
+        if is_follow_up and \
                 answers["new_info"] < self.NEW_INFORMATION_THRESHOLD:
             return IntentResult(
                 intent=INTENT_META,
                 needs_search=False,
+                is_follow_up=True,
                 confidence=follow_up,
                 source="decision_model")
 
@@ -683,6 +690,7 @@ class DecisionModelClassifier(IntentClassifier):
             return IntentResult(
                 intent=INTENT_EXEMPT,
                 needs_search=False,
+                is_follow_up=is_follow_up,
                 confidence=confidence,
                 source="decision_model")
         return IntentResult(
@@ -690,6 +698,7 @@ class DecisionModelClassifier(IntentClassifier):
             needs_search=True,
             suggested_tool=choice,
             prompt_hint=self._HINT_TEMPLATE.format(tool=choice),
+            is_follow_up=is_follow_up,
             confidence=confidence,
             source="decision_model")
 
