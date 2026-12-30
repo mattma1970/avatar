@@ -122,9 +122,32 @@ and the defaults shown match the compose/config fallbacks.
 | `DECISION_MODEL_HF_REPO` | `LiquidAI/d1-3B-GGUF:Q8_0` | llama.cpp `-hf` model spec for the `decision-model` compose service (GPU, context bounded to 4096). `LiquidAI/d1-omni-600M-GGUF:Q8_0` is the smaller evaluated alternative — it answers the follow-up gate question with inverted polarity and needs the alternate wording documented in AVA-32 before swapping it in |
 | `FIRECRAWL_API_KEY` | *(empty)* | Firecrawl search key; empty disables `web_search` |
 | `FIRECRAWL_TIMEOUT_S` | `12` | Firecrawl request timeout |
+| `RAG_QDRANT_URL` | `http://qdrant:6333` (compose) | Qdrant endpoint of the `qdrant` compose service (book RAG vector store) |
+| `RAG_EMBED_URL` | `http://ollama:11434` (compose) | Ollama endpoint serving the embedding model; the `ollama` compose service is a self-contained CPU embedder — point at any other Ollama (e.g. a host instance) to reuse it |
+| `RAG_EMBED_MODEL` | `nomic-embed-text` | Ollama embedding model (768 dims, cosine) |
+| `RAG_TOP_K` | `5` | chunks retrieved per book query |
+| `RAG_DATA_DIR` | `/data` (compose → host `./data`) | per-book ingest artifacts (BM25 vocab) + the `books/manifest.json` catalog; Qdrant storage lives in `./data/qdrant_storage`. Gitignored — put source .docx files under `./data` so the backend container can ingest them |
 | `LOG_LEVEL` | `INFO` | backend Python log level |
 | `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; written to backend logs and persisted to a timestamped JSONL file; off by default so routine logs never contain conversation bodies |
 | `AGENT_TRACE_FILE` | `/logs/agent-trace-{timestamp}.jsonl` | Timestamped JSONL path template for trace events when `AGENT_TRACE=1`; `{timestamp}` expands at backend start to UTC `YYYYMMDD-HHMMSS` (e.g. `agent-trace-20261229-233200.jsonl`), with a `-1` suffix on same-second collisions; compose mounts host `./logs` at `/logs` |
+
+## Book RAG (ingested books)
+
+Books are `.docx` files ingested into the `qdrant` compose service — one
+collection per book (`book_<slug>`), dense (Ollama embeddings) + BM25
+sparse vectors, retrieved hybrid with RRF fusion. Ingest runs inside the
+backend container (source .docx under gitignored `./data`, artifacts and
+the `books/manifest.json` catalog under `RAG_DATA_DIR`):
+
+```bash
+docker compose exec backend python -m app.rag.ingest /data/books/my-book.docx --title "My Book"
+```
+
+`--title` defaults to the file name stem; the slug (from the title) names
+the collection and its BM25 vocab (`<RAG_DATA_DIR>/books/<slug>/vocab.json`).
+Re-ingesting the same title replaces that book's collection and manifest
+entry. `GET /books` (and `app.rag.books.list_books()`) enumerates the
+catalog — slug, title, chunk count, ingest time, embedding model.
 
 ## Protocol
 

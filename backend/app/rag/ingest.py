@@ -18,9 +18,12 @@ Run inside the backend container (or anywhere with the RAG_* env set):
     python -m app.rag.ingest /data/books/my-book.docx --title "My Book"
 
 Ingest artifacts (the BM25 vocab) land under
-``RAG_DATA_DIR/books/<slug>/vocab.json``; Qdrant itself is the compose
-``qdrant`` service (RAG_QDRANT_URL). Keep source .docx files under
-./data (gitignored) so the backend container can reach them.
+``RAG_DATA_DIR/books/<slug>/vocab.json``; each successful ingest adds or
+replaces the book's entry in the ``RAG_DATA_DIR/books/manifest.json``
+catalog (``list_books()`` / ``GET /books`` read it — AVA-36). Qdrant
+itself is the compose ``qdrant`` service (RAG_QDRANT_URL). Keep source
+.docx files under ./data (gitignored) so the backend container can reach
+them.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from qdrant_client.models import (
 
 from app.config import settings
 from app.rag.bm25 import BM25Index
+from app.rag.books import upsert_book
 
 MAX_CHUNK = 900     # max chars per chunk (flush once a paragraph crosses it)
 SKIP_STYLES = {"TOC Heading", "toc 1", "toc 2", "toc 3", "toc 4"}
@@ -215,6 +219,11 @@ def main(argv=None):
     info = client.count(collection)
     print(f"Done. {info.count} points in '{collection}' "
           f"({time.time() - t0:.0f}s total)")
+
+    # Catalog: add/replace this book's manifest entry (keyed by slug, so
+    # re-ingest updates in place — AVA-36).
+    entry = upsert_book(slug, title, info.count, settings.rag_embed_model)
+    print(f"Manifest updated: {entry}")
     print(f"Book '{title}' -> collection '{collection}', vocab '{vocab_path}'")
 
 
