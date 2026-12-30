@@ -25,6 +25,12 @@ dumps/*
 logs/*
 !logs/.gitkeep
 
+# Book RAG data (AVA-35): Qdrant storage, per-book ingest artifacts (BM25
+# vocab), manifests — generated locally, never commit. Source .docx files
+# are ingest inputs; keep them under ./data (also gitignored) so the
+# backend container can reach them for `python -m app.rag.ingest`.
+data/
+
 # OS / editor cruft
 .DS_Store
 *.log
