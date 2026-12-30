@@ -91,6 +91,8 @@ def upsert_book(slug, title, chunk_count, embedding_model,
         with os.fdopen(fd, "w") as f:
             json.dump(books, f, indent=2)
             f.write("\n")
+        # mkstemp is 0600 — the host user must be able to read the catalog
+        os.chmod(tmp, 0o644)
         os.replace(tmp, str(path))
     except BaseException:
         try:
