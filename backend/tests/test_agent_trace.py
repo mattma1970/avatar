@@ -365,9 +365,10 @@ class AgentTraceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event["event"] == "llm_response"
                             for event in events))
 
-    async def test_classifier_event_identifies_regex_fallback_source(self):
-        # AVA-32: when the decision model falls back to regex, the
-        # trace classifier event must say so (observable fallbacks).
+    async def test_classifier_event_identifies_unavailable_source(self):
+        # AVA-32/AVA-39: when the decision model is unavailable the turn
+        # routes to no tool — the trace classifier event must say so
+        # (observable failure routing).
         client = LLMClient(
             "http://llm.test/v1", "", "test-model",
             transport=httpx.MockTransport(lambda request: sse(
@@ -377,8 +378,8 @@ class AgentTraceTests(unittest.IsolatedAsyncioTestCase):
             client, ToolRegistry([FakeTool()]),
             classifier=FixedClassifier(IntentResult(
                 intent="smalltalk", needs_search=False,
-                source="decision_model_fallback_regex")))
-        trace = AgentTrace("turn-fallback-src", enabled=True)
+                source="decision_model_unavailable")))
+        trace = AgentTrace("turn-unavailable-src", enabled=True)
 
         with self.assertLogs("app.agent.trace", level="INFO") as captured:
             _ = [output async for output in loop.stream(
@@ -388,7 +389,10 @@ class AgentTraceTests(unittest.IsolatedAsyncioTestCase):
         classifier_event = next(
             event for event in events if event["event"] == "classifier")
         self.assertEqual(
-            classifier_event["source"], "decision_model_fallback_regex")
+            classifier_event["source"], "decision_model_unavailable")
+        # No tool this turn: the failure policy routes to no tool, not
+        # to a regex-suggested web_search.
+        self.assertFalse(any(event["event"] == "tool_call" for event in events))
 
 
 class TraceFilePersistenceTests(unittest.TestCase):

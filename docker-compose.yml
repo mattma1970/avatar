@@ -41,7 +41,8 @@ services:
       FIRECRAWL_TIMEOUT_S: ${FIRECRAWL_TIMEOUT_S:-12}
       # Tool routing (AVA-32): INTENT_CLASSIFIER selects "decision_model"
       # (default; uses DECISION_MODEL_URL) or "regex". Decision-model
-      # request failures fall back to the regex classifier for that turn.
+      # request failures route the turn to NO tool (AVA-39) — the main
+      # LLM answers directly; regex runs only when explicitly selected.
       INTENT_CLASSIFIER: ${INTENT_CLASSIFIER:-decision_model}
       DECISION_MODEL_URL: ${DECISION_MODEL_URL:-http://decision-model:8000}
       DECISION_MODEL_TIMEOUT_S: ${DECISION_MODEL_TIMEOUT_S:-2}

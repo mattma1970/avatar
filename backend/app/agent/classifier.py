@@ -5,15 +5,18 @@ factual questions require external data (web search now, RAG later).
 The classifier's job is to route: exempt categories go straight to the
 model; everything else needs a tool first.
 
-Two implementations share one interface (AVA-32):
-- RegexClassifier: deterministic pattern matching (fallback + default
-  when no decision model is configured). It extracts a search query and
-  the agent loop pre-executes the search before the LLM call.
+Three implementations share one interface (AVA-32, AVA-39):
+- RegexClassifier: deterministic pattern matching. Since AVA-39 it runs
+  ONLY when explicitly configured (``INTENT_CLASSIFIER=regex``) — it is
+  no longer a silent safety net. It extracts a search query and the
+  agent loop pre-executes the search before the LLM call.
 - DecisionModelClassifier: a small d1 decision model (llama.cpp
   ``/v1/systemone``) picks ONE tool from the registered catalog — or
   none. The chosen tool becomes a prompt hint ("Use the '<tool>' to
   answer the following question.") prefixed onto the user's message;
   the LLM then invokes the tool itself via function calling.
+- NoToolClassifier: routes every turn to NO tool — returned when the
+  configured decision model is unusable at build time (AVA-39).
 
 Future extensions (the IntentResult fields exist for these):
 - confidence thresholds: the decision model returns probabilities; the
@@ -27,7 +30,7 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Optional
 
 import httpx
@@ -96,9 +99,20 @@ class IntentResult:
     is_follow_up: bool = False
 
     # Which classifier produced this result ("decision_model",
-    # "decision_model_fallback_regex", "" for regex/plain doubles) —
-    # surfaced in the agent trace so fallbacks are observable (AVA-24).
+    # "decision_model_unavailable", "" for regex/plain doubles) —
+    # surfaced in the agent trace so failure routing is observable
+    # (AVA-24).
     source: str = ""
+
+
+def _unavailable_result() -> IntentResult:
+    """AVA-39 failure policy: route this turn to NO tool — the main LLM
+    answers directly from conversation context. RegexClassifier is NOT
+    invoked; it runs only when explicitly configured."""
+    return IntentResult(
+        intent=INTENT_EXEMPT,
+        needs_search=False,
+        source="decision_model_unavailable")
 
 
 # ---- the abstract interface -------------------------------------------------
@@ -107,8 +121,10 @@ class IntentClassifier(ABC):
     """Decides intent for a user message.
 
     Implementations:
-    - RegexClassifier: deterministic pattern matching (current default)
+    - RegexClassifier: deterministic pattern matching (only when
+      explicitly configured — AVA-39)
     - DecisionModelClassifier: a small d1 decision model (AVA-32)
+    - NoToolClassifier: always routes to no tool (AVA-39)
 
     The agent loop is agnostic to the implementation — it only reads
     IntentResult fields and routes accordingly.
@@ -514,10 +530,11 @@ class DecisionModelClassifier(IntentClassifier):
     and d1-3B were both evaluated on the golden set — see the AVA-32
     eval comment); pick via ``DECISION_MODEL_HF_REPO`` in compose.
 
-    Failure policy (clarified on the ticket): unreachable, timed-out,
-    non-200, malformed, or out-of-catalog decisions log a warning and
-    fall back to ``RegexClassifier`` FOR THAT TURN; the next turn tries
-    this model again.
+    Failure policy (AVA-39): unreachable, timed-out, non-200, malformed,
+    or out-of-catalog decisions log a warning and route the turn to NO
+    TOOL (``source="decision_model_unavailable"``) — the main LLM
+    answers directly from conversation context. RegexClassifier is no
+    longer the safety net; the next turn tries this model again.
     """
 
     supports_tool_routing = True
@@ -656,8 +673,9 @@ class DecisionModelClassifier(IntentClassifier):
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             log.warning(
                 "decision model at %s unavailable (%s); routing this turn "
-                "with the regex classifier", self.url, exc)
-            return await self._regex_fallback(text, messages)
+                "with no tool — the main LLM answers directly",
+                self.url, exc)
+            return _unavailable_result()
 
         # Conversation-awareness first: a message that only points back
         # at the previous answer ("why is that?", "summarize that") is
@@ -681,9 +699,9 @@ class DecisionModelClassifier(IntentClassifier):
         if choice != self.NO_TOOL and choice not in catalog:
             log.warning(
                 "decision model chose %r which is not in the registered "
-                "catalog %s; routing this turn with the regex classifier",
-                choice, sorted(catalog))
-            return await self._regex_fallback(text, messages)
+                "catalog %s; routing this turn with no tool — the main "
+                "LLM answers directly", choice, sorted(catalog))
+            return _unavailable_result()
 
         confidence = self._confidence(answer)
         if choice == self.NO_TOOL:
@@ -702,17 +720,11 @@ class DecisionModelClassifier(IntentClassifier):
             confidence=confidence,
             source="decision_model")
 
-    async def _regex_fallback(self, text: str,
-                              messages: list[dict]) -> IntentResult:
-        """Route one turn with RegexClassifier, marked for the trace."""
-        result = await RegexClassifier().classify(text, messages)
-        return replace(result, source="decision_model_fallback_regex")
-
     async def _decide(self, payload: dict) -> dict:
         """POST /v1/systemone; return {"follow_up": float, "tool": dict}.
 
         Raises on any transport/HTTP/shape problem — the caller turns
-        every raise into a regex-fallback turn.
+        every raise into a no-tool turn (AVA-39).
         """
         async with httpx.AsyncClient(
                 timeout=self.timeout_s, transport=self.transport) as client:
@@ -783,6 +795,22 @@ class DecisionModelClassifier(IntentClassifier):
         return "\n".join(lines)
 
 
+# ---- the no-tool implementation (AVA-39) -------------------------------------
+
+class NoToolClassifier(IntentClassifier):
+    """Routes every turn to NO tool (AVA-39).
+
+    ``build_intent_classifier`` returns this when the configured decision
+    model is unusable at build time (empty ``DECISION_MODEL_URL``) or
+    ``INTENT_CLASSIFIER`` is unknown: RegexClassifier stopped being the
+    silent safety net, so the main LLM answers directly from conversation
+    context instead.
+    """
+
+    async def classify(self, text: str, messages: list[dict]) -> IntentResult:
+        return _unavailable_result()
+
+
 # ---- classifier selection (INTENT_CLASSIFIER) --------------------------------
 
 CLASSIFIER_REGEX = "regex"
@@ -798,10 +826,12 @@ def build_intent_classifier(
     """Build the configured intent classifier.
 
     ``INTENT_CLASSIFIER`` is either ``decision_model`` (default) or
-    ``regex``. A decision-model selection without a URL, or an unknown
-    selection, logs a warning and uses the regex classifier so chat keeps
-    working. Decision-model *request* failures still fall back per turn
-    inside ``DecisionModelClassifier``.
+    ``regex``. ``RegexClassifier`` is returned ONLY for the explicit
+    ``regex`` selection (AVA-39): a decision-model selection without a
+    URL, or an unknown selection, logs a warning and returns a
+    ``NoToolClassifier`` — turns route to no tool and the main LLM
+    answers directly. Per-turn decision-model *request* failures follow
+    the same no-tool policy inside ``DecisionModelClassifier``.
     """
     selected = (choice or "").strip().lower()
     if selected == CLASSIFIER_REGEX:
@@ -810,10 +840,12 @@ def build_intent_classifier(
         if not (decision_model_url or "").strip():
             log.warning(
                 "INTENT_CLASSIFIER=decision_model but DECISION_MODEL_URL is "
-                "empty; using the regex classifier")
-            return RegexClassifier()
+                "empty; turns will route with no tool — the main LLM "
+                "answers directly")
+            return NoToolClassifier()
         return DecisionModelClassifier(
             decision_model_url, tools, timeout_s=timeout_s, transport=transport)
     log.warning(
-        "unknown INTENT_CLASSIFIER %r; using the regex classifier", choice)
-    return RegexClassifier()
+        "unknown INTENT_CLASSIFIER %r; turns will route with no tool — "
+        "the main LLM answers directly", choice)
+    return NoToolClassifier()

@@ -204,9 +204,24 @@ class AgentLoop:
             # (no first model call needed — the search fires before the
             # model even sees the message, saving one LLM round-trip)
             tool_name = intent.suggested_tool or "web_search"
-            available = {t["function"]["name"] for t in self.tools.schemas}
+            available = [t["function"]["name"] for t in self.tools.schemas]
             if tool_name not in available:
-                tool_name = "web_search"  # fall back to the default
+                if len(available) == 1:
+                    # AVA-39 hardening: the suggestion is unregistered but
+                    # exactly one tool is registered (regex-configured
+                    # book session: regex suggests web_search, only
+                    # book_search is registered) — the sole tool is the
+                    # only candidate; route there instead of erroring.
+                    log.warning(
+                        "classifier suggested unregistered tool %r; using "
+                        "the sole registered tool %r instead",
+                        tool_name, available[0])
+                    tool_name = available[0]
+                else:
+                    # Zero or multiple tools: safe degradation as before
+                    # — fire the default and let the registry report the
+                    # error (no crash).
+                    tool_name = "web_search"
 
             call = ToolCall(
                 id=f"call_{uuid.uuid4().hex}",

@@ -8,15 +8,18 @@ existing TTS + NIM + face pipeline as soon as it is complete — the avatar
 starts talking while the LLM is still generating.
 
 The IntentClassifier (classifier.py) routes each message: RegexClassifier
-(default/fallback) pre-executes a web search; DecisionModelClassifier
-(AVA-32, a local d1 decision model) picks one registered tool and the
-loop prompts the LLM to use it. Both drive the same loop.
+(explicit INTENT_CLASSIFIER=regex only, since AVA-39) pre-executes a
+search; DecisionModelClassifier (AVA-32, a local d1 decision model) picks
+one registered tool and the loop prompts the LLM to use it;
+NoToolClassifier routes to no tool when the configured model is unusable.
+All drive the same loop.
 """
 
 from .classifier import (
     DecisionModelClassifier,
     IntentClassifier,
     IntentResult,
+    NoToolClassifier,
     RegexClassifier,
     build_intent_classifier,
 )
@@ -28,5 +31,5 @@ __all__ = [
     "AgentLoop", "AgentOutput", "AgentTrace", "LLMClient", "LLMUnavailable",
     "sentences_from_deltas",
     "DecisionModelClassifier", "IntentClassifier", "IntentResult",
-    "RegexClassifier", "build_intent_classifier",
+    "NoToolClassifier", "RegexClassifier", "build_intent_classifier",
 ]

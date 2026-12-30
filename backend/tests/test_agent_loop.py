@@ -357,6 +357,66 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool.calls, [])
         self.assertEqual(output[-1].text, "No lookup needed.")
 
+    async def test_unregistered_suggestion_uses_the_sole_registered_tool(self):
+        # AVA-39 loop hardening: regex-configured book session — the
+        # regex classifier suggests web_search, but the turn's registry
+        # holds ONLY book_search. Unregistered suggestion + exactly one
+        # registered tool: the sole tool pre-executes with the
+        # regex-extracted query instead of erroring "Unknown tool".
+        tool = FakeTool()
+        tool.name = "book_search"
+        tool.description = "Search the selected book."
+        llm = FakeLLM([[LLMEvent(
+            kind="text", text="The first noble truth is dukkha.")]])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="factual", needs_search=True,
+                search_query="first noble truth",
+                suggested_tool="web_search", source="")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user",
+              "content": "What is the first noble truth?"}])]
+
+        self.assertEqual(tool.calls, [{"query": "first noble truth"}])
+        activities = [event for event in output
+                      if event.kind == "tool_activity"]
+        self.assertEqual(activities[-1].tool_name, "book_search")
+        self.assertEqual(activities[-1].activity_status, "complete")
+        spoken = [event.text for event in output if event.kind == "speech"]
+        self.assertFalse(any("couldn't" in text for text in spoken))
+        self.assertEqual(output[-1].text, "The first noble truth is dukkha.")
+
+    async def test_unregistered_suggestion_without_sole_tool_degrades(self):
+        # AVA-39: zero-or-multiple registered tools keep the current
+        # safe degradation — the default web_search fires, the registry
+        # reports "Unknown tool" (error result, no crash, no swap).
+        book_tool = FakeTool()
+        book_tool.name = "book_search"
+        other_tool = FakeTool()
+        other_tool.name = "stock_tool"
+        llm = FakeLLM([])
+        loop = AgentLoop(
+            llm, ToolRegistry([book_tool, other_tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="factual", needs_search=True,
+                search_query="first noble truth",
+                suggested_tool="web_search", source="")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user",
+              "content": "What is the first noble truth?"}])]
+
+        self.assertEqual(book_tool.calls, [])
+        self.assertEqual(other_tool.calls, [])
+        activities = [event for event in output
+                      if event.kind == "tool_activity"]
+        self.assertEqual(activities[-1].activity_status, "error")
+        self.assertEqual(output[-1].text,
+                         "I couldn't verify that with web search just now.")
+        self.assertEqual(len(llm.calls), 0)
+
     async def test_refused_tool_handoff_is_enforced_not_spoken(self):
         # AVA-32 enforcement: the router decided web_search but the LLM
         # refused the forced call with text ("I can't access real-time
