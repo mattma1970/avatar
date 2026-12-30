@@ -60,7 +60,7 @@ Client → server:
 
 | type | fields | meaning |
 |---|---|---|
-| `chat` | `text`; optional `voice`, `style`, `face_params`, `bs_multipliers` | LLM reply, spoken by the avatar |
+| `chat` | `text`; optional `voice`, `style`, `face_params`, `bs_multipliers`, `book` | LLM reply, spoken by the avatar. `book` = slug from `GET /books`: the turn serves `book_search` bound to that book instead of `web_search` |
 | `speak` | same | verbatim speech (testing / A-B) |
 | `cancel` | — | barge-in: stop everything; client resets player + face |
 | `ping` | — | keepalive (`pong` back) |
@@ -78,7 +78,8 @@ Server → client:
 | `error` | `message` | user-facing failure |
 
 REST: `GET /health` (active source + fps + engines), `GET /voices`,
-`GET /styles`, `POST /styles` (save custom actors).
+`GET /styles`, `POST /styles` (save custom actors), `GET /books`
+(ingested book catalog for chat-turn book selection).
 
 **Stability rules.** The client is the durable asset and embedded
 widgets make clients hard to redeploy — the protocol is its contract:

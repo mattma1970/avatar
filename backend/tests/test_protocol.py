@@ -25,6 +25,17 @@ class AgentSearchProtocolTests(unittest.TestCase):
             }],
         })
 
+    def test_activity_message_tool_field_is_additive(self):
+        # AVA-38: `tool` labels the producing tool (book_search vs
+        # web_search); present only when set, so old clients are unaffected.
+        result = agent_search_msg("utt-1", "call-1", "searching", "dharma",
+                                  tool="book_search")
+        self.assertEqual(result["tool"], "book_search")
+
+    def test_activity_message_omits_empty_tool_field(self):
+        result = agent_search_msg("utt-1", "call-1", "complete", "q", [])
+        self.assertNotIn("tool", result)
+
     def test_parse_thinking_directive_strips_leading_command(self):
         cases = {
             "/thinking What is the share price?": (

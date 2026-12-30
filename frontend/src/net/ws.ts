@@ -3,7 +3,7 @@
  *
  * Protocol (JSON text frames):
  *   Client -> Server:  {type:"speak"|"chat", text, utt_id, voice?, style?,
- *                       face_params?, bs_multipliers?} | {type:"cancel"} | {type:"ping"}
+ *                       face_params?, bs_multipliers?, book?} | {type:"cancel"} | {type:"ping"}
  *   Server -> Client:  {type:"begin", utt_id, sample_rate, shapes}
  *                      {type:"sentence", utt_id, index, duration_ms, audio_b64}
  *                      {type:"face", utt_id, frames:[[t_ms, w0..w51], ...]}  (batched)
@@ -14,6 +14,8 @@
  * sentence-by-sentence as ordinary utterance messages (the avatar speaks
  * while the LLM is still generating); each completed sentence also arrives
  * as agent_text for the transcript UI. "speak" says the text verbatim.
+ * `book` (chat only) selects an ingested book (slug from GET /books): the
+ * turn's agent serves book_search bound to that book instead of web_search.
  *
  * Face weights `w` are index-aligned to the `shapes` array sent in `begin`
  * (the canonical ARKit 52 list), which keeps frames compact.
@@ -26,7 +28,8 @@ export interface ServerEvents {
   onAgentText?: (uttId: string, text: string) => void;
   onSearch?: (uttId: string, callId: string,
               status: "searching" | "complete" | "error", query: string,
-              results: Array<{ title: string; url: string; snippet: string }>) => void;
+              results: Array<{ title: string; url: string; snippet: string }>,
+              tool?: string) => void;
   onEnd?: (uttId: string) => void;
   onError?: (message: string) => void;
   onOpen?: () => void;
@@ -79,6 +82,7 @@ export class AvatarSocket {
             msg.status ?? "searching",
             msg.query ?? "",
             Array.isArray(msg.results) ? msg.results : [],
+            msg.tool ?? "",
           );
           break;
         case "end": this.handlers.onEnd?.(msg.utt_id); break;
@@ -92,11 +96,15 @@ export class AvatarSocket {
                           voice?: string; style?: string;
                           faceParams?: Record<string, number>;
                           bsMultipliers?: Record<string, number>;
+                          book?: string;
                         }): string {
     const uttId = (crypto.randomUUID?.() ?? String(Date.now()));
     const payload: Record<string, unknown> = { type, text, utt_id: uttId };
     if (opts?.voice) payload.voice = opts.voice;
     if (opts?.style) payload.style = opts.style;
+    // Book selection (chat only): slug from GET /books — the server binds
+    // book_search to it for the turn, replacing web_search.
+    if (opts?.book) payload.book = opts.book;
     // Tuning-panel overlay: sent only when the user has customized the
     // sliders (dirty). Absent fields clear the overlay server-side.
     if (opts?.faceParams) payload.face_params = opts.faceParams;
@@ -119,6 +127,7 @@ export class AvatarSocket {
     voice?: string; style?: string;
     faceParams?: Record<string, number>;
     bsMultipliers?: Record<string, number>;
+    book?: string;
   }): string {
     return this.sendUtterance("chat", text, opts);
   }

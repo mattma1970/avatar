@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import WebSocket
@@ -34,11 +35,12 @@ from .agent import (
     build_intent_classifier,
 )
 from .agent.prompts import build_system_messages
-from .agent.tools import FirecrawlSearch, ToolRegistry
+from .agent.tools import BookSearch, FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
 from .config import settings
 from .facedump import UtteranceDump
 from .facesource import (FaceFrame, FaceSourceUnavailable, get_face_source)
+from .rag.books import list_books
 from .tts import SentenceAudio, get_tts, split_sentences
 from .tts.voices import VOICE_IDS
 from .facesource.a2f_styles import validate_controls
@@ -54,20 +56,11 @@ class WsSession:
         self._cancel = asyncio.Event()
         self.llm = LLMClient(settings.llm_base_url, settings.llm_api_key,
                              settings.llm_model) if settings.llm_base_url else None
-        tools = ToolRegistry([FirecrawlSearch(
-            api_key=settings.firecrawl_api_key,
-            timeout_s=settings.firecrawl_timeout_s,
-        )])
-        # Tool routing (AVA-32): INTENT_CLASSIFIER selects the decision
-        # model (default) or the regex classifier; the decision model
-        # holds the registry so its choice list always matches the
-        # registered tools.
-        classifier = build_intent_classifier(
-            settings.intent_classifier, tools,
-            decision_model_url=settings.decision_model_url,
-            timeout_s=settings.decision_model_timeout_s)
-        self.agent = AgentLoop(self.llm, tools, classifier=classifier) \
-            if self.llm else None
+        # The chat agent + tool registry are built per chat turn in _chat:
+        # the UI's book selection can swap web_search for a book-bound
+        # book_search between messages (AVA-38). No-selection turns get the
+        # unchanged FirecrawlSearch registry.
+        self.agent: AgentLoop | None = None
         self._history: list[dict] = []  # chat turns: {"role", "content"}
         # Compact reference notes for the most recent completed web search.
         # Deliberately NOT the raw tool-call/tool-result transcript: lets
@@ -123,7 +116,14 @@ class WsSession:
             if kind == "speak":
                 await self._speak(utt_id, text, voice)
             else:
-                await self._chat(utt_id, text, voice, thinking=thinking)
+                # Optional book selection (UI dropdown, AVA-38): a slug
+                # from GET /books. Invalid slugs are ignored (warned) —
+                # the turn falls back to the default tool registry.
+                raw_book = msg.get("book")
+                book = raw_book if isinstance(raw_book, str) and \
+                    raw_book.strip() else None
+                await self._chat(utt_id, text, voice, thinking=thinking,
+                                 book=book.strip() if book else None)
         elif kind == "cancel":
             self._cancel.set()
             log.info("cancel requested")
@@ -190,8 +190,46 @@ class WsSession:
 
         await self._run_utterance(utt_id, source(), text, voice)
 
+    @staticmethod
+    def _resolve_book(slug: str | None) -> dict | None:
+        """Slug from GET /books -> manifest entry, or None (unknown slugs
+        are warned and ignored — the turn falls back to the default
+        web_search registry)."""
+        if not slug:
+            return None
+        entry = next((b for b in list_books()
+                      if isinstance(b, dict) and b.get("slug") == slug),
+                     None)
+        if entry is None:
+            log.warning("ignoring unknown book slug %r (not in manifest)",
+                        slug)
+        return entry
+
+    def _turn_tools(self, book_entry: dict | None) -> ToolRegistry:
+        """Tool registry for one chat turn (AVA-38).
+
+        A book selection REPLACES web_search: the registry holds only
+        ``book_search`` bound to that book's collection + BM25 vocab —
+        the agent cannot reach the web (and the decision model's choice
+        list follows the registry). No selection: the unchanged
+        FirecrawlSearch registry."""
+        if book_entry:
+            slug = str(book_entry.get("slug", ""))
+            return ToolRegistry([BookSearch(
+                book_title=str(book_entry.get("title") or slug),
+                collection=f"book_{slug}",
+                vocab_path=str(
+                    Path(settings.rag_data_dir) / "books" / slug
+                    / "vocab.json"),
+            )])
+        return ToolRegistry([FirecrawlSearch(
+            api_key=settings.firecrawl_api_key,
+            timeout_s=settings.firecrawl_timeout_s,
+        )])
+
     async def _chat(self, utt_id: str, user_text: str, voice: str | None,
-                    thinking: bool | None = None) -> None:
+                    thinking: bool | None = None,
+                    book: str | None = None) -> None:
         """Agent turn: stream the LLM reply through the same utterance
         pipeline, one sentence at a time, as each sentence completes.
 
@@ -199,20 +237,43 @@ class WsSession:
         still generating; agent_text messages carry each completed sentence
         to the transcript UI. Conversation history is kept per session
         (bounded) and prefixed with the persona system prompt.
+
+        ``book`` (a slug from GET /books, AVA-38) swaps the turn's tool
+        registry to a BookSearch bound to that book — web_search is not
+        registered for the turn. The registry/agent are rebuilt per turn
+        because the selection can change between messages.
         """
         if self.llm is None:
             await self.ws.send_json(P.error_msg(
                 "chat is disabled: LLM_BASE_URL is not configured"))
             return
 
+        book_entry = self._resolve_book(book)
+        tools = self._turn_tools(book_entry)
+        # Tool routing (AVA-32): INTENT_CLASSIFIER selects the decision
+        # model (default) or the regex classifier; the classifier holds
+        # THIS turn's registry so its choice list always matches the
+        # registered tools.
+        self.agent = AgentLoop(
+            self.llm, tools,
+            classifier=build_intent_classifier(
+                settings.intent_classifier, tools,
+                decision_model_url=settings.decision_model_url,
+                timeout_s=settings.decision_model_timeout_s))
+
         trace = AgentTrace(utt_id)
         trace.emit("turn_start", kind="chat", user_text=user_text,
                    voice=voice, thinking=thinking,
+                   book=book_entry and book_entry.get("slug"),
                    history_messages=len(self._history))
         self._history.append({"role": "user", "content": user_text})
         persona = settings.llm_system_prompt.strip() or "You are a concise voice assistant."
+        # A book selection replaces web search: don't advertise web
+        # search capability the turn can't use.
         system_messages = build_system_messages(
-            persona, search_available=bool(settings.firecrawl_api_key))
+            persona,
+            search_available=bool(settings.firecrawl_api_key)
+            and book_entry is None)
         if self._last_search:
             system_messages.append({
                 "role": "system",
@@ -242,6 +303,7 @@ class WsSession:
                             output.activity_status,
                             output.query,
                             output.results,
+                            tool=output.tool_name or "",
                         ))
                         continue
                     if output.kind == "tool_timing":
