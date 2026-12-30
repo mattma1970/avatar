@@ -30,8 +30,8 @@ class FakeTool:
         return {}
 
 
-def systemone_response(*, follow_up=0.05, choice="none", confidence=0.9,
-                       probabilities=None, answers=None):
+def systemone_response(*, follow_up=0.05, new_info=0.3, choice="none",
+                       confidence=0.9, probabilities=None, answers=None):
     tool_answer = {"type": "choice", "choice": choice}
     if probabilities is not None:
         tool_answer["probabilities"] = probabilities
@@ -39,6 +39,7 @@ def systemone_response(*, follow_up=0.05, choice="none", confidence=0.9,
         tool_answer["confidence"] = confidence
     body = {"model": "d1-test", "answers": answers or {
         "follow_up": {"type": "noul", "noul": follow_up},
+        "new_info": {"type": "noul", "noul": new_info},
         "tool": tool_answer,
     }}
     return httpx.Response(200, json=body)
@@ -85,6 +86,7 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
             "message):\nUser: What's the weather in Paris right now?"))
         questions = requests[0]["questions"]
         self.assertEqual(questions["follow_up"]["type"], "noul")
+        self.assertEqual(questions["new_info"]["type"], "noul")
         self.assertEqual(questions["tool"]["type"], "choice")
         criteria = questions["tool"]["criteria"]
         # Registry-driven catalog: both registered tools + the no-tool
@@ -159,6 +161,66 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.prompt_hint)
         self.assertEqual(result.confidence, 0.93)
         self.assertEqual(result.source, "decision_model")
+
+    async def test_new_data_follow_up_overrides_the_gate(self):
+        # The live AVA-32 bug: "how has that share price performed over
+        # the last two months?" after a price answer reads as a follow-up
+        # (fu 0.87) BUT asks for new data (ni 0.92) — the tool must run;
+        # the follow-up gate alone let the chat model invent a trajectory.
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return systemone_response(
+                follow_up=0.87, new_info=0.92, choice="web_search",
+                confidence=0.95,
+                probabilities={"web_search": 0.95, "none": 0.05})
+
+        classifier = self._classifier(
+            [FakeTool("web_search", "Search the live web.")], handler)
+
+        result = await classifier.classify(
+            "What has been the trajectory of that share price over the "
+            "last two months",
+            [{"role": "user", "content": "What's the latest Nvidia share price"},
+             {"role": "assistant",
+              "content": "The latest Nvidia (NVDA) share price is "
+                          "approximately $123.12 per share."},
+             {"role": "user",
+              "content": "What has been the trajectory of that share "
+                          "price over the last two months"}])
+
+        self.assertEqual(result.suggested_tool, "web_search")
+        self.assertTrue(result.needs_search)
+        self.assertEqual(
+            result.prompt_hint,
+            "Use the 'web_search' to answer the following question.")
+        self.assertEqual(result.source, "decision_model")
+        # The state carried the conversation so both gates could judge.
+        self.assertIn("Nvidia", requests[0]["state"])
+
+    async def test_missing_new_info_answer_degrades_to_gate_only(self):
+        # A server that omits the new_info answer (older payload) must
+        # not fail the call: "no new information asked" is the safe
+        # default, keeping the follow-up gate meaningful on its own.
+        classifier = self._classifier(
+            [FakeTool("web_search", "Search the live web.")],
+            lambda request: systemone_response(
+                follow_up=0.93, choice="web_search",
+                answers={
+                    "follow_up": {"type": "noul", "noul": 0.93},
+                    "tool": {"type": "choice", "choice": "web_search",
+                             "confidence": 0.9},
+                }))
+
+        result = await classifier.classify(
+            "Summarize that",
+            [{"role": "user", "content": "What is the capital of France?"},
+             {"role": "assistant", "content": "Paris is the capital."},
+             {"role": "user", "content": "Summarize that"}])
+
+        self.assertEqual(result.intent, INTENT_META)
+        self.assertFalse(result.needs_search)
 
     async def test_state_carries_recent_conversation_turns_only(self):
         requests = []

@@ -477,19 +477,26 @@ class RegexClassifier(IntentClassifier):
 class DecisionModelClassifier(IntentClassifier):
     """Tool routing via a local d1 decision model (AVA-32).
 
-    Each turn asks the model TWO typed questions in ONE forward pass
+    Each turn asks the model typed questions in ONE forward pass
     (llama.cpp ``/v1/systemone``):
 
     1. ``follow_up`` (noul): does the message point back at the previous
-       answer ("why is that?", "summarize that")? At/above
-       ``FOLLOW_UP_THRESHOLD`` the turn is answered from the
-       conversation — no tool.
-    2. ``tool`` (choice): which registered tool is needed, or ``none``?
+       answer ("why is that?", "summarize that")?
+    2. ``new_info`` (noul): does it ask for facts/numbers/data the
+       conversation does NOT already contain? A message can be BOTH a
+       follow-up and a request for new data ("how has that share price
+       performed over the last two months?" after a price answer) —
+       new data always wins the tool (AVA-32: the gate alone let the
+       chat model invent a 2-month trajectory from memory).
+    3. ``tool`` (choice): which registered tool is needed, or ``none``?
        The choice list is derived live from the ``ToolRegistry``, so
        registering a new tool adds a candidate without code changes
        here. Each option's criteria description IS the tool's registry
        description — write tool descriptions as "when this tool is
        needed".
+
+    Routing: no tool only when the message reads as a follow-up AND
+    asks for nothing new; otherwise the tool choice stands.
 
     A tool choice becomes ``suggested_tool`` + a ``prompt_hint`` ("Use
     the '<tool>' to answer the following question.") that the agent loop
@@ -513,11 +520,21 @@ class DecisionModelClassifier(IntentClassifier):
     NO_TOOL = "none"
 
     # A follow-up gate at/above this probability routes the turn to a
-    # direct answer (intent meta_conversation) regardless of tool choice.
-    # 0.5 = majority semantics; tuned on the 137-prompt golden set
-    # (higher loses real follow-ups that sit at 0.5-0.6, lower starts
-    # gating standalone questions).
+    # direct answer (intent meta_conversation) unless the message also
+    # asks for NEW data (see NEW_INFORMATION_THRESHOLD). 0.5 = majority
+    # semantics; tuned on the 137-prompt golden set (higher loses real
+    # follow-ups that sit at 0.5-0.6, lower starts gating standalone
+    # questions).
     FOLLOW_UP_THRESHOLD = 0.5
+
+    # A request for NEW data at/above this probability overrides the
+    # follow-up gate: "how has that share price performed over the last
+    # two months?" after a price answer is BOTH a follow-up and a
+    # new-data request — the tool must run (live bug: the gate alone
+    # let the chat model invent a two-month trajectory from memory).
+    # 0.7 tuned on the golden set: genuinely-new-data follow-ups score
+    # 0.9+, borderline "more details"-style turns sit at 0.5-0.65.
+    NEW_INFORMATION_THRESHOLD = 0.7
 
     _HINT_TEMPLATE = "Use the '{tool}' to answer the following question."
 
@@ -555,6 +572,22 @@ class DecisionModelClassifier(IntentClassifier):
         "population of Paris?'), and any message when the conversation "
         "has no previous answer at all. When there is no earlier "
         "conversation, the answer must be no."
+    )
+
+    # New-data gate, evaluated in the same forward pass as the follow-up
+    # gate: high probability = the message asks for facts/numbers/data
+    # beyond what the conversation already contains, so a tool is needed
+    # even when the message reads as a follow-up.
+    _NEW_INFORMATION_INSTRUCTIONS = (
+        "Does the final user message ask for specific facts, numbers, or "
+        "data that the assistant has NOT already provided or found in "
+        "the conversation above - e.g. a new figure, a performance or "
+        "history over a time period, an update, a comparison, or a "
+        "different aspect not yet discussed? Answer no when it only asks "
+        "to restate, summarize, explain, rephrase, or cite what was "
+        "already said or found, or to give more of what was already "
+        "found (more details, what else did you find, what else do you "
+        "know about it)."
     )
 
     _NO_TOOL_DESCRIPTION = (
@@ -599,6 +632,10 @@ class DecisionModelClassifier(IntentClassifier):
                     "type": "noul",
                     "instructions": self._FOLLOW_UP_INSTRUCTIONS,
                 },
+                "new_info": {
+                    "type": "noul",
+                    "instructions": self._NEW_INFORMATION_INSTRUCTIONS,
+                },
                 "tool": {
                     "type": "choice",
                     "instructions": self._QUESTION_INSTRUCTIONS,
@@ -617,11 +654,15 @@ class DecisionModelClassifier(IntentClassifier):
                 "with the regex classifier", self.url, exc)
             return await self._regex_fallback(text, messages)
 
-        # Conversation-awareness first: a message that points back at
-        # the previous answer needs no tool even when it is
-        # question-shaped ("why is that?", "what else did you find?").
+        # Conversation-awareness first: a message that only points back
+        # at the previous answer ("why is that?", "summarize that") is
+        # answered from the conversation — no tool. A message that ALSO
+        # asks for new data ("how has that share price performed over
+        # the last two months?") still gets the tool: the chat model
+        # must not fill the gap from memory.
         follow_up = answers["follow_up"]
-        if follow_up >= self.FOLLOW_UP_THRESHOLD:
+        if follow_up >= self.FOLLOW_UP_THRESHOLD and \
+                answers["new_info"] < self.NEW_INFORMATION_THRESHOLD:
             return IntentResult(
                 intent=INTENT_META,
                 needs_search=False,
@@ -684,7 +725,18 @@ class DecisionModelClassifier(IntentClassifier):
         if not isinstance(tool_answer, dict) or \
                 not isinstance(tool_answer.get("choice"), str):
             raise ValueError("decision model returned no tool choice")
+        # new_info is tolerated as missing (older servers / degraded
+        # payloads): default "asks for nothing new" keeps the follow-up
+        # gate meaningful on its own.
+        new_info_answer = answers.get("new_info")
+        if isinstance(new_info_answer, dict) and \
+                isinstance(new_info_answer.get("noul"), (int, float)) and \
+                not isinstance(new_info_answer.get("noul"), bool):
+            new_info = float(new_info_answer["noul"])
+        else:
+            new_info = 0.0
         return {"follow_up": float(follow_up_answer["noul"]),
+                "new_info": new_info,
                 "tool": tool_answer}
 
     @staticmethod

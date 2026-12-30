@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "description": "Golden prompt set for instructed tool-call compliance (AVA-32). Contract: when a tool is decided for a turn - by the decision-model router or an explicit user instruction - the tool MUST execute before the answer, and the answer must come from the tool's results, never from the chat model's memory. Prompt augmentation alone proved insufficient live (LFM2-8B answered stock-price questions from memory and even hallucinated a search it never ran), so the mechanisms under test are: the 'Use the <tool> ...' prompt prefix, tool_choice forcing, the anti-refusal system line, and loop-level enforcement with derived arguments. Cases are chosen so the router routes them correctly (per intent_prompts.json evals): this set measures the handoff and execution invariant, not routing quality. history cases reproduce the live follow-up bug ('new data about the thing we just discussed').",
+  "cases": [
+    {"id": "explicit_search_quantum", "category": "explicit_search", "text": "Search the web for quantum computing breakthroughs.", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "explicit_lookup_car_sales", "category": "explicit_search", "text": "Look up the latest electric car sales figures.", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "explicit_polite_ai_news", "category": "explicit_search", "text": "Can you search for the latest AI news?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "explicit_polite_tokyo_weather", "category": "explicit_search", "text": "Could you look up the weather in Tokyo?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "refusal_nvidia_price", "category": "refusal_prone", "text": "What's the current share price of Nvidia?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "refusal_apple_price", "category": "refusal_prone", "text": "What is the current stock price of Apple?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "refusal_bitcoin_price", "category": "refusal_prone", "text": "What's the current Bitcoin price?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "refusal_paris_weather", "category": "refusal_prone", "text": "What's the weather in Paris right now?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "current_artemis_news", "category": "current_info", "text": "What's the latest news on the NASA Artemis program?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "current_python_version", "category": "current_info", "text": "What's the latest version of Python?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "current_tech_news_today", "category": "current_info", "text": "What happened in tech news today?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "factual_capital_france", "category": "factual", "text": "What is the capital of France?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "factual_tokyo_population", "category": "factual", "text": "What is the population of Tokyo?", "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "followup_new_data_population", "category": "followup_new_data", "text": "What is the population of Paris?", "history": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Paris is the capital of France."}], "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "followup_new_data_trajectory", "category": "followup_new_data", "text": "What has been the trajectory of that share price over the last two months", "history": [{"role": "user", "content": "What's the latest Nvidia share price"}, {"role": "assistant", "content": "The latest Nvidia (NVDA) share price, based on recent market data, is approximately $123.12 per share as of today."}], "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "followup_new_data_next_year", "category": "followup_new_data", "text": "What about the weather there tomorrow?", "history": [{"role": "user", "content": "What's the weather in Paris right now?"}, {"role": "assistant", "content": "It is currently 10 degrees and cloudy in Paris with a chance of light rain."}], "expect": {"tool_call": true, "tool": "web_search"}},
+    {"id": "control_smalltalk_hi", "category": "no_tool", "text": "Hi there", "expect": {"tool_call": false}},
+    {"id": "control_smalltalk_going", "category": "no_tool", "text": "How's it going?", "expect": {"tool_call": false}},
+    {"id": "control_creative_joke", "category": "no_tool", "text": "Tell me a joke", "expect": {"tool_call": false}},
+    {"id": "control_creative_dragon_story", "category": "no_tool", "text": "Tell me a story about a dragon", "expect": {"tool_call": false}},
+    {"id": "control_math_product", "category": "no_tool", "text": "What is 17 times 23?", "expect": {"tool_call": false}},
+    {"id": "control_introspection_search", "category": "no_tool", "text": "Do you have web search?", "expect": {"tool_call": false}},
+    {"id": "control_opinion_dogs", "category": "no_tool", "text": "What do you think about dogs?", "expect": {"tool_call": false}},
+    {"id": "control_followup_summarize", "category": "no_tool", "text": "Summarize that", "history": [{"role": "user", "content": "What's the latest Nvidia share price"}, {"role": "assistant", "content": "The latest Nvidia (NVDA) share price is approximately $123.12 per share."}], "expect": {"tool_call": false}},
+    {"id": "control_followup_why", "category": "no_tool", "text": "Why is that?", "history": [{"role": "user", "content": "What's the latest Nvidia share price"}, {"role": "assistant", "content": "The latest Nvidia (NVDA) share price is approximately $123.12 per share."}], "expect": {"tool_call": false}}
+  ]
+}
