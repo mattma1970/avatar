@@ -4,9 +4,9 @@ Pure intent-classification feedback loop: no LLM, no network, no TTS.
 The same suite evaluates either classifier implementation — the
 expectations stay the same, only the scope differs (AVA-32):
 
-* ``RegexClassifier`` (default): every expectation is enforced —
-  ``needs_search``, ``intent``, ``suggested_tool`` and the extracted
-  ``search_query`` (regex-specific artifacts).
+* ``RegexClassifier`` (explicitly configured, AVA-39): every expectation
+  is enforced — ``needs_search``, ``intent``, ``suggested_tool`` and the
+  extracted ``search_query`` (regex-specific artifacts).
 * ``DecisionModelClassifier`` (live, opt-in via DECISION_MODEL_GOLDEN_URL):
   ``needs_search`` parity across all cases plus the ``tool_routing``
   expectations (tool + prompt hint). Regex-specific expectations

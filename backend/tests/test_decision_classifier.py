@@ -3,7 +3,8 @@
 Everything HTTP is mocked (httpx.MockTransport): request shape
 (registry-driven catalog, state, two typed questions), result mapping
 (tool choice -> prompt hint, follow-up gate -> meta conversation), and
-every failure mode falling back to RegexClassifier for that turn.
+every failure mode routing to no tool for that turn (AVA-39: the regex
+classifier is no longer a silent safety net).
 """
 
 import json
@@ -16,6 +17,7 @@ from app.agent.classifier import (
     INTENT_EXEMPT,
     INTENT_META,
     INTENT_SMALL_TALK,
+    NoToolClassifier,
     RegexClassifier,
     build_intent_classifier,
 )
@@ -285,7 +287,10 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
             [{"role": "user", "content": "Who won the 2022 World Cup?"}])
         self.assertEqual(result.confidence, 0.7)
 
-    async def test_failures_fall_back_to_regex_for_that_turn(self):
+    async def test_failures_route_to_no_tool_for_that_turn(self):
+        # AVA-39: every decision-model failure mode routes the turn to NO
+        # tool — RegexClassifier is NOT invoked (no regex query
+        # extraction); the main LLM answers directly from context.
         text = "Search the web for quantum computing"
         messages = [{"role": "user", "content": text}]
 
@@ -315,17 +320,15 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
                         "app.agent.classifier", level="WARNING"):
                     result = await classifier.classify(text, messages)
                 self.assertEqual(
-                    result.source, "decision_model_fallback_regex", name)
-                # Regex behavior preserved: explicit search still
-                # pre-executes with the extracted query.
-                self.assertTrue(result.needs_search, name)
-                self.assertEqual(
-                    result.suggested_tool, "web_search", name)
-                self.assertEqual(
-                    result.search_query, "quantum computing", name)
+                    result.source, "decision_model_unavailable", name)
+                self.assertFalse(result.needs_search, name)
+                self.assertIsNone(result.suggested_tool, name)
+                self.assertIsNone(result.search_query, name)
                 self.assertIsNone(result.prompt_hint, name)
 
-    async def test_fallback_recovers_on_the_next_turn(self):
+    async def test_unavailable_turn_recovers_on_the_next_turn(self):
+        # AVA-39: the failed turn routes to no tool; the NEXT turn tries
+        # the decision model again (and routes normally).
         responses = [
             httpx.Response(503, text="unavailable"),
             systemone_response(choice="web_search", confidence=0.95),
@@ -341,7 +344,9 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("app.agent.classifier", level="WARNING"):
             first = await classifier.classify(
                 "Search for Mars rover news", messages)
-        self.assertEqual(first.source, "decision_model_fallback_regex")
+        self.assertEqual(first.source, "decision_model_unavailable")
+        self.assertFalse(first.needs_search)
+        self.assertIsNone(first.suggested_tool)
 
         second = await classifier.classify(
             "Search for Mars rover news", messages)
@@ -352,8 +357,9 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
             "Use the 'web_search' to answer the following question.")
 
 
-class BuildIntentClassifierTests(unittest.TestCase):
-    """INTENT_CLASSIFIER selection (AVA-32 config)."""
+class BuildIntentClassifierTests(unittest.IsolatedAsyncioTestCase):
+    """INTENT_CLASSIFIER selection (AVA-32 config; AVA-39 policy:
+    RegexClassifier ONLY for the explicit regex selection)."""
 
     def setUp(self):
         self.tools = ToolRegistry([FakeTool("web_search", "Search the web.")])
@@ -372,19 +378,33 @@ class BuildIntentClassifierTests(unittest.TestCase):
         self.assertEqual(classifier.timeout_s, 1.5)
         self.assertIs(classifier.tools, self.tools)
 
-    def test_decision_model_without_url_falls_back_to_regex(self):
+    def test_decision_model_without_url_builds_no_tool_classifier(self):
+        # AVA-39: empty URL is a build-time classifier failure — the
+        # no-tool classifier, NOT RegexClassifier.
         with self.assertLogs("app.agent.classifier", level="WARNING") as captured:
             classifier = build_intent_classifier(
                 "decision_model", self.tools, decision_model_url="")
-        self.assertIsInstance(classifier, RegexClassifier)
+        self.assertIsInstance(classifier, NoToolClassifier)
         self.assertIn("DECISION_MODEL_URL is empty", captured.output[0])
 
-    def test_unknown_selection_warns_and_falls_back_to_regex(self):
+    async def test_no_tool_classifier_never_routes_a_tool(self):
+        classifier = build_intent_classifier(
+            "decision_model", self.tools, decision_model_url="")
+        result = await classifier.classify(
+            "What is the capital of France?",
+            [{"role": "user", "content": "What is the capital of France?"}])
+        self.assertFalse(result.needs_search)
+        self.assertIsNone(result.suggested_tool)
+        self.assertEqual(result.source, "decision_model_unavailable")
+
+    def test_unknown_selection_builds_no_tool_classifier(self):
+        # AVA-39: an unknown INTENT_CLASSIFIER is NOT "regex by default"
+        # — same no-tool behavior.
         with self.assertLogs("app.agent.classifier", level="WARNING") as captured:
             classifier = build_intent_classifier(
                 "bogus", self.tools,
                 decision_model_url="http://d1.test")
-        self.assertIsInstance(classifier, RegexClassifier)
+        self.assertIsInstance(classifier, NoToolClassifier)
         self.assertIn("unknown INTENT_CLASSIFIER", captured.output[0])
 
 

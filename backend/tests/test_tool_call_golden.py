@@ -268,7 +268,9 @@ class TraceCapture(logging.Handler):
 class ToolCallComplianceLiveTests(unittest.IsolatedAsyncioTestCase):
     """The same golden prompts through the REAL router and chat model
     (stub search tool). Reports direct-call vs enforced compliance; the
-    invariant — every expect-tool case executes the tool — is asserted."""
+    invariant — every expect-tool case executes the tool — is asserted
+    (except router-unavailable turns, which route to no tool by the
+    AVA-39 policy and are bucketed ``no_tool_unavailable``)."""
 
     results: list[tuple[str, str, str]] = []   # (category, id, outcome)
 
@@ -284,31 +286,32 @@ class ToolCallComplianceLiveTests(unittest.IsolatedAsyncioTestCase):
         for category, case_id, outcome in cls.results:
             bucket = by_category.setdefault(
                 category, {"total": 0, "direct": 0, "enforced": 0,
-                           "regex_fallback": 0, "violations": []})
+                           "no_tool_unavailable": 0, "violations": []})
             bucket["total"] += 1
             if outcome == "direct":
                 bucket["direct"] += 1
             elif outcome == "enforced":
                 bucket["enforced"] += 1
-            elif outcome.endswith("regex_fallback"):
-                bucket["regex_fallback"] += 1
+            elif outcome == "no_tool_unavailable":
+                bucket["no_tool_unavailable"] += 1
             else:
                 bucket["violations"].append(f"{case_id}: {outcome}")
         total = len(cls.results)
         direct = sum(b["direct"] for b in by_category.values())
         enforced = sum(b["enforced"] for b in by_category.values())
-        fallback = sum(b["regex_fallback"] for b in by_category.values())
+        unavailable = sum(
+            b["no_tool_unavailable"] for b in by_category.values())
         print(f"\n=== Tool-call compliance (live stack) ===")
         for category in sorted(by_category):
             b = by_category[category]
             print(f"  {category:<20} {b['total']:>3}  "
                   f"direct={b['direct']} enforced={b['enforced']} "
-                  f"regex_fallback={b['regex_fallback']}")
+                  f"no_tool_unavailable={b['no_tool_unavailable']}")
             for v in b["violations"]:
                 print(f"    VIOLATION {v}")
         print(f"  OVERALL {total} cases: direct={direct} "
-              f"enforced={enforced} regex_fallback={fallback} "
-              f"violations={total - direct - enforced - fallback}")
+              f"enforced={enforced} no_tool_unavailable={unavailable} "
+              f"violations={total - direct - enforced - unavailable}")
 
     async def test_instructed_tool_calls_execute_on_the_live_stack(self):
         logger = logging.getLogger("app.agent.trace")
@@ -337,32 +340,35 @@ class ToolCallComplianceLiveTests(unittest.IsolatedAsyncioTestCase):
                          if e.get("event") == "classifier"), None)
                     expect_tool = case["expect"]["tool_call"]
                     if expect_tool:
-                        self.assertGreaterEqual(
-                            len(tool.calls), 1,
-                            f"tool never executed for {case['text']!r}")
-                        actual_query = str(
-                            tool.calls[0].get("query", "")).lower()
-                        for needle in case["expect"].get(
-                                "query_contains", []):
-                            self.assertIn(
-                                needle.lower(), actual_query,
-                                f"search query {actual_query!r} missing "
-                                f"{needle!r} for {case['text']!r}")
-                        for needle in case["expect"].get(
-                                "query_not_contains", []):
-                            self.assertNotIn(
-                                needle.lower(), actual_query,
-                                f"search query {actual_query!r} still "
-                                f"contains {needle!r} for {case['text']!r}")
-                        if classifier_source == "decision_model_fallback_regex":
-                            # The invariant holds (the tool ran via the
-                            # regex pre-execution path) but the decision
-                            # model was bypassed — flag it.
-                            outcome = "preexecuted_regex_fallback"
-                        elif enforced:
-                            outcome = "enforced"
+                        if classifier_source == "decision_model_unavailable":
+                            # AVA-39: the router was down — the turn
+                            # routed to NO tool by policy (accepted
+                            # trade-off: the model answers directly from
+                            # context). Degraded, not a violation.
+                            self.assertEqual(tool.calls, [])
+                            outcome = "no_tool_unavailable"
                         else:
-                            outcome = "direct"
+                            self.assertGreaterEqual(
+                                len(tool.calls), 1,
+                                f"tool never executed for {case['text']!r}")
+                            actual_query = str(
+                                tool.calls[0].get("query", "")).lower()
+                            for needle in case["expect"].get(
+                                    "query_contains", []):
+                                self.assertIn(
+                                    needle.lower(), actual_query,
+                                    f"search query {actual_query!r} missing "
+                                    f"{needle!r} for {case['text']!r}")
+                            for needle in case["expect"].get(
+                                    "query_not_contains", []):
+                                self.assertNotIn(
+                                    needle.lower(), actual_query,
+                                    f"search query {actual_query!r} still "
+                                    f"contains {needle!r} for {case['text']!r}")
+                            if enforced:
+                                outcome = "enforced"
+                            else:
+                                outcome = "direct"
                     else:
                         self.assertEqual(
                             tool.calls, [],
@@ -372,8 +378,8 @@ class ToolCallComplianceLiveTests(unittest.IsolatedAsyncioTestCase):
                             outcome = (f"VIOLATION enforced tool on a "
                                        f"no-tool case ({case['text']!r})")
                         elif classifier_source == \
-                                "decision_model_fallback_regex":
-                            outcome = "no_tool_regex_fallback"
+                                "decision_model_unavailable":
+                            outcome = "no_tool_unavailable"
                         else:
                             outcome = "direct"
                     self.assertTrue(
