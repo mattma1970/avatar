@@ -26,6 +26,7 @@ from .classifier import (
     RegexClassifier,
 )
 from .llm_client import LLMClient, ToolCall, sentences_from_deltas
+from .prompts import BOOK_GROUNDING_PROMPT
 from .tools import ToolExecution, ToolRegistry
 from .trace import AgentTrace
 
@@ -114,6 +115,9 @@ class AgentLoop:
         tool_calls_used = 0
         progress_sent = False
         llm_calls = 0
+        # Set once a book_search result enters the context: the answer
+        # request then carries the grounding policy line (AVA-37).
+        book_grounding = False
 
         def speech(text: str, segment: str = "answer") -> AgentOutput:
             outputs.append({"segment": segment, "text": text})
@@ -261,9 +265,19 @@ class AgentLoop:
                     duration_ms=execution.duration_ms)
 
             if execution.error:
-                yield speech(
-                    "I couldn't verify that with web search just now.", "answer")
+                if tool_name == "book_search":
+                    yield speech(
+                        "I couldn't look that up in the book just now.",
+                        "answer")
+                else:
+                    yield speech(
+                        "I couldn't verify that with web search just now.",
+                        "answer")
                 return
+            if tool_name == "book_search":
+                # Grounding policy (AVA-37): the answer request below gets
+                # the excerpts-only line.
+                book_grounding = True
 
         # ---- model generates the answer (with or without search results) --
         while True:
@@ -297,6 +311,13 @@ class AgentLoop:
                     {"role": "system",
                      "content": self._TOOL_CALL_SYSTEM_PROMPT},
                     *[m for m in working if m.get("role") == "user"][-1:],
+                ]
+            elif book_grounding:
+                # AVA-37: excerpts-only grounding line for this turn's
+                # answer request — prepended, persona stack untouched.
+                request_messages = [
+                    {"role": "system", "content": BOOK_GROUNDING_PROMPT},
+                    *working,
                 ]
             async def deltas() -> AsyncIterator[str]:
                 nonlocal requested
@@ -403,6 +424,8 @@ class AgentLoop:
                     "tool_call_id": call.id,
                     "content": json.dumps(execution.result, ensure_ascii=False),
                 })
+                if call.name == "book_search" and not execution.error:
+                    book_grounding = True  # AVA-37 grounding policy
                 results = self._search_results(execution)
                 yield AgentOutput(
                     kind="tool_activity",
@@ -530,6 +553,16 @@ class AgentLoop:
     def _search_results(execution: ToolExecution) -> list[dict[str, str]]:
         if execution.error or not isinstance(execution.result, dict):
             return []
+        chunks = execution.result.get("chunks")
+        if isinstance(chunks, list):
+            # book_search result (AVA-37): excerpts drive the activity UI
+            return [
+                {"title": c.get("heading_path")
+                         or execution.result.get("book", ""),
+                 "url": "",
+                 "snippet": c.get("text", "")}
+                for c in chunks if isinstance(c, dict)
+            ][:5]
         return [
             {"title": r.get("title", ""), "url": r.get("url", ""),
              "snippet": r.get("snippet", "")}
