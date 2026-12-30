@@ -18,6 +18,7 @@ from .classifier import (
     IntentClassifier,
     IntentResult,
     RegexClassifier,
+    build_intent_classifier,
 )
 from .llm_client import LLMClient, LLMUnavailable, sentences_from_deltas
 from .loop import AgentLoop, AgentOutput
@@ -27,5 +28,5 @@ __all__ = [
     "AgentLoop", "AgentOutput", "AgentTrace", "LLMClient", "LLMUnavailable",
     "sentences_from_deltas",
     "DecisionModelClassifier", "IntentClassifier", "IntentResult",
-    "RegexClassifier",
+    "RegexClassifier", "build_intent_classifier",
 ]

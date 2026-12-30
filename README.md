@@ -84,31 +84,47 @@ Notes:
   the `models` volume (`HF_HOME=/models/hf`); rebuilds don't re-download.
 - nginx proxies `/ws` with the WebSocket upgrade headers (`frontend/nginx.conf`).
 
-## Configuration (backend env vars)
+## Configuration (`.env` — single source of truth)
+
+Copy [`.env.example`](.env.example) to `.env` and edit there; `.env` is
+gitignored. `docker-compose.yml` passes every setting below through to the
+backend (and uses the model pins for the `llm` / `decision-model` services),
+and the defaults shown match the compose/config fallbacks.
 
 | Var | Default | Meaning |
 |---|---|---|
 | `TTS_ENGINE` | `auto` | `auto` / `stub` / `kokoro` |
 | `TTS_VOICE` | `af_heart` | default Kokoro voice pack (UI can override per request) |
-| `A2F_STYLE` | *(empty)* | A2F motion-style preset sent per request: `claire` / `mark` / `james`, or a saved custom actor id (see below); empty = NIM serving-YAML defaults. The UI actor selector overrides per session |
-| `A2F_FACE_PARAMS` | *(empty)* | comma-separated `key=value` face-param overrides merged onto the preset (e.g. `lowerFaceStrength=1.6`) |
-| `A2F_CUSTOM_STYLES_DIR` | *(empty)* | dir for custom actors saved from the tuning panel (`POST /api/styles`); compose mounts `./custom-styles` → `/custom-styles` |
-| `LLM_BASE_URL` | *(empty)* | OpenAI-compatible endpoint for the avatar's brain (compose points it at the local `llm` service: `http://llm:8000/v1`); empty disables chat |
-| `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
-| `LLM_SYSTEM_PROMPT` | *(persona)* | system prompt; the default asks for short, plain, spoken-style replies |
-| `LLM_MAX_TOKENS` | `256` | output token budget for normal chat requests |
-| `LLM_THINKING_MAX_TOKENS` | `1024` | output token budget when per-request thinking is on (must leave room for reasoning **and** the answer) |
-| `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF whose chat template honors `enable_thinking` to make `/thinking` take effect; the default LFM2-8B has no thinking mode, and always-thinking models (e.g. LFM2.5 thinking) ignore the switch |
-| `DECISION_MODEL_URL` | `http://decision-model:8000` (compose) | llama.cpp `/v1/systemone` endpoint of the `decision-model` compose service (AVA-32): a Liquid d1 decision model picks which registered tool a chat turn needs, or none, and the chat prompt is prefixed with `Use the '<tool>' to answer the following question.`; follow-up tool turns are first rewritten into standalone tool queries from the conversation; empty = always route with the regex classifier. Any failure (unreachable/timeout/malformed) falls back to the regex classifier for that turn |
-| `DECISION_MODEL_TIMEOUT_S` | `2` | per-turn timeout for the decision-model call before falling back to regex |
-| `DECISION_MODEL_HF_REPO` | `LiquidAI/d1-3B-GGUF:Q8_0` | llama.cpp `-hf` model spec for the `decision-model` compose service (GPU, context bounded to 4096). `LiquidAI/d1-omni-600M-GGUF:Q8_0` is the smaller evaluated alternative — it answers the follow-up gate question with inverted polarity and needs the alternate wording documented in AVA-32 before swapping it in |
-| `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; written to backend logs and persisted to a timestamped JSONL file; off by default so routine logs never contain conversation bodies |
-| `AGENT_TRACE_FILE` | `/logs/agent-trace-{timestamp}.jsonl` | Timestamped JSONL path template for trace events when `AGENT_TRACE=1`; `{timestamp}` expands at backend start to UTC `YYYYMMDD-HHMMSS` (e.g. `agent-trace-20261229-233200.jsonl`), with a `-1` suffix on same-second collisions; compose mounts host `./logs` at `/logs` |
 | `FACE_SOURCE` | `auto` | `auto` / `rule` / `a2f` |
 | `A2F_BRIDGE_PATH` | *(empty)* | path to compiled A2F bridge binary |
+| `A2F_NIM_URL` | *(empty)* | containerized A2F NIM gRPC endpoint (e.g. `grpc://host.docker.internal:52000`); takes precedence over the bridge path |
+| `A2F_NIM_PROTO` | `proto/a2f3d.proto` | vendored A2F proto path |
+| `A2F_STYLE` | *(empty)* | A2F motion-style preset sent per request: `claire` / `mark` / `james`, or a saved custom actor id (see below); empty = NIM serving-YAML defaults. The UI actor selector overrides per session |
+| `A2F_FACE_PARAMS` | *(empty)* | comma-separated `key=value` face-param overrides merged onto the preset (e.g. `lowerFaceStrength=1.6`) |
+| `A2F_CUSTOM_STYLES_DIR` | `/custom-styles` | dir for custom actors saved from the tuning panel (`POST /api/styles`); compose mounts `./custom-styles` → `/custom-styles` |
 | `SAMPLE_RATE` | `24000` | TTS output sample rate |
 | `FACE_FPS` | `30` | face frame emission rate |
 | `FALLBACK_ON_ERROR` | `1` | fall back to rule-based if A2F fails |
+| `FACE_DUMP_DIR` | `/dumps` | per-utterance face dumps dir (mounted to `./dumps`) |
+| `LLM_BASE_URL` | `http://llm:8000/v1` (compose) | OpenAI-compatible endpoint for the avatar's brain (compose points it at the local `llm` service); empty disables chat |
+| `LLM_API_KEY` | `sk-local` | bearer key sent to `LLM_BASE_URL` |
+| `LLM_MODEL` | `local` | model name passed to the LLM endpoint |
+| `LLM_HF_REPO` | `LiquidAI/LFM2-8B-A1B-GGUF:Q4_K_M` | llama.cpp `-hf` model spec (repo:quant) for the `llm` compose service — swap to any GGUF whose chat template honors `enable_thinking` to make `/thinking` take effect; the default LFM2-8B has no thinking mode, and always-thinking models (e.g. LFM2.5 thinking) ignore the switch |
+| `LLM_SYSTEM_PROMPT` | *(empty → concise persona)* | system prompt; empty uses "You are a concise voice assistant." |
+| `LLM_MAX_TOKENS` | `256` | output token budget for normal chat requests |
+| `LLM_THINKING_MAX_TOKENS` | `1024` | output token budget when per-request thinking is on (must leave room for reasoning **and** the answer) |
+| `LLM_TEMPERATURE` | `0.7` | sampling temperature for normal chat |
+| `LLM_TOOL_TEMPERATURE` | `0` | sampling temperature on tool-aware requests |
+| `LLM_HISTORY_MESSAGES` | `16` | conversation history kept per session (messages) |
+| `INTENT_CLASSIFIER` | `decision_model` | `decision_model` (local d1 router at `DECISION_MODEL_URL`) or `regex` (deterministic pre-execution). Unknown values or `decision_model` with an empty URL log a warning and use regex |
+| `DECISION_MODEL_URL` | `http://decision-model:8000` (compose) | llama.cpp `/v1/systemone` endpoint of the `decision-model` compose service (AVA-32): a Liquid d1 decision model picks which registered tool a chat turn needs, or none, and the chat prompt is prefixed with `Use the '<tool>' to answer the following question.`; follow-up tool turns are first rewritten into standalone tool queries from the conversation; empty = always route with the regex classifier. Any failure (unreachable/timeout/malformed) falls back to the regex classifier for that turn |
+| `DECISION_MODEL_TIMEOUT_S` | `2` | per-turn timeout for the decision-model call before falling back to regex |
+| `DECISION_MODEL_HF_REPO` | `LiquidAI/d1-3B-GGUF:Q8_0` | llama.cpp `-hf` model spec for the `decision-model` compose service (GPU, context bounded to 4096). `LiquidAI/d1-omni-600M-GGUF:Q8_0` is the smaller evaluated alternative — it answers the follow-up gate question with inverted polarity and needs the alternate wording documented in AVA-32 before swapping it in |
+| `FIRECRAWL_API_KEY` | *(empty)* | Firecrawl search key; empty disables `web_search` |
+| `FIRECRAWL_TIMEOUT_S` | `12` | Firecrawl request timeout |
+| `LOG_LEVEL` | `INFO` | backend Python log level |
+| `AGENT_TRACE` | `0` | `1` enables structured JSON trace lines (`app.agent.trace` logger) with full LLM messages, responses including any reasoning/thinking tokens, tool calls/results, and final output; written to backend logs and persisted to a timestamped JSONL file; off by default so routine logs never contain conversation bodies |
+| `AGENT_TRACE_FILE` | `/logs/agent-trace-{timestamp}.jsonl` | Timestamped JSONL path template for trace events when `AGENT_TRACE=1`; `{timestamp}` expands at backend start to UTC `YYYYMMDD-HHMMSS` (e.g. `agent-trace-20261229-233200.jsonl`), with a `-1` suffix on same-second collisions; compose mounts host `./logs` at `/logs` |
 
 ## Protocol
 

@@ -16,6 +16,8 @@ from app.agent.classifier import (
     INTENT_EXEMPT,
     INTENT_META,
     INTENT_SMALL_TALK,
+    RegexClassifier,
+    build_intent_classifier,
 )
 from app.agent.tools import ToolRegistry
 
@@ -348,6 +350,42 @@ class DecisionClassifierTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             second.prompt_hint,
             "Use the 'web_search' to answer the following question.")
+
+
+class BuildIntentClassifierTests(unittest.TestCase):
+    """INTENT_CLASSIFIER selection (AVA-32 config)."""
+
+    def setUp(self):
+        self.tools = ToolRegistry([FakeTool("web_search", "Search the web.")])
+
+    def test_regex_selection(self):
+        classifier = build_intent_classifier(
+            "regex", self.tools, decision_model_url="http://d1.test")
+        self.assertIsInstance(classifier, RegexClassifier)
+
+    def test_decision_model_selection_uses_url_and_timeout(self):
+        classifier = build_intent_classifier(
+            "  Decision_Model ", self.tools,
+            decision_model_url="http://d1.test/", timeout_s=1.5)
+        self.assertIsInstance(classifier, DecisionModelClassifier)
+        self.assertEqual(classifier.url, "http://d1.test")
+        self.assertEqual(classifier.timeout_s, 1.5)
+        self.assertIs(classifier.tools, self.tools)
+
+    def test_decision_model_without_url_falls_back_to_regex(self):
+        with self.assertLogs("app.agent.classifier", level="WARNING") as captured:
+            classifier = build_intent_classifier(
+                "decision_model", self.tools, decision_model_url="")
+        self.assertIsInstance(classifier, RegexClassifier)
+        self.assertIn("DECISION_MODEL_URL is empty", captured.output[0])
+
+    def test_unknown_selection_warns_and_falls_back_to_regex(self):
+        with self.assertLogs("app.agent.classifier", level="WARNING") as captured:
+            classifier = build_intent_classifier(
+                "bogus", self.tools,
+                decision_model_url="http://d1.test")
+        self.assertIsInstance(classifier, RegexClassifier)
+        self.assertIn("unknown INTENT_CLASSIFIER", captured.output[0])
 
 
 if __name__ == "__main__":

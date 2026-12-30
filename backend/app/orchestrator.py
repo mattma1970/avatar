@@ -26,8 +26,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from . import protocol as P
-from .agent import AgentLoop, AgentTrace, LLMClient, LLMUnavailable
-from .agent.classifier import DecisionModelClassifier
+from .agent import (
+    AgentLoop,
+    AgentTrace,
+    LLMClient,
+    LLMUnavailable,
+    build_intent_classifier,
+)
 from .agent.prompts import build_system_messages
 from .agent.tools import FirecrawlSearch, ToolRegistry
 from .arkit import ARKIT_SHAPES
@@ -53,14 +58,14 @@ class WsSession:
             api_key=settings.firecrawl_api_key,
             timeout_s=settings.firecrawl_timeout_s,
         )])
-        # Tool routing (AVA-32): the d1 decision model picks the tool when
-        # configured; it holds the registry so its choice list always
-        # matches the registered tools. Empty URL = RegexClassifier.
-        classifier = (
-            DecisionModelClassifier(
-                settings.decision_model_url, tools,
-                timeout_s=settings.decision_model_timeout_s)
-            if settings.decision_model_url else None)
+        # Tool routing (AVA-32): INTENT_CLASSIFIER selects the decision
+        # model (default) or the regex classifier; the decision model
+        # holds the registry so its choice list always matches the
+        # registered tools.
+        classifier = build_intent_classifier(
+            settings.intent_classifier, tools,
+            decision_model_url=settings.decision_model_url,
+            timeout_s=settings.decision_model_timeout_s)
         self.agent = AgentLoop(self.llm, tools, classifier=classifier) \
             if self.llm else None
         self._history: list[dict] = []  # chat turns: {"role", "content"}
