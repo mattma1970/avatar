@@ -27,7 +27,10 @@ interface SavedPanel { actor: string; face: Record<string, number>; bs: Record<s
 /** fetchStyles result: styles guaranteed present. */
 type LoadedStyles = { default: string; styles: ActorStyle[]; controls?: PanelCatalog };
 
-interface SearchResult { title: string; url: string; snippet: string; }
+// score: retrieval score for book chunks (AVA-43); absent for web results.
+interface SearchResult {
+  title: string; url: string; snippet: string; score?: number;
+}
 // One chronological chat timeline: user/assistant messages and web-search
 // entries interleaved in the order they happened. A search starts as the
 // transient "searching…" indicator and is updated in place to the permanent
@@ -938,10 +941,25 @@ export default function App() {
                               {r.title || r.url}
                             </a>
                           ) : (
-                            // book_search chunk: heading path, no URL (AVA-38)
-                            <span className="result-title">{r.title}</span>
+                            // book_search chunk: heading path, no URL
+                            // (AVA-38); the score prefix mirrors the RAG
+                            // CLI's "Result i (score X.XXX) | heading"
+                            // rows (AVA-43).
+                            <span className="result-title">
+                              {typeof r.score === "number" && (
+                                <span className="result-meta">
+                                  Result {ri + 1} (score{" "}
+                                  {r.score.toFixed(3)}) ·{" "}
+                                </span>
+                              )}
+                              {r.title}
+                            </span>
                           )}
-                          {r.snippet && <p>{r.snippet}</p>}
+                          {r.snippet && (
+                            <p className={r.url ? "" : "chunk-text"}>
+                              {r.snippet}
+                            </p>
+                          )}
                         </div>
                       ))}
                     </div>

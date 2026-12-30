@@ -205,6 +205,52 @@ class GroundingPolicyTests(unittest.IsolatedAsyncioTestCase):
         activity = [e for e in output if e.kind == "tool_activity"]
         self.assertEqual(activity[-1].activity_status, "complete")
         self.assertEqual(activity[-1].results[0]["title"], "Root > Ch. 1")
+        # AVA-43: the chunk mapping carries score for the CLI-style
+        # "Result i (score X.XXX) | heading" bubble reveal.
+        self.assertEqual(activity[-1].results[0]["score"], 0.7)
+
+    async def test_enforced_book_search_activity_carries_query_and_score(self):
+        # AVA-43: on the decision-model path (hint -> LLM answers directly
+        # -> enforced tool call with derived arguments) book_search must
+        # emit the SAME activity the pre-execution path emits: a
+        # "searching" indicator with the real query BEFORE execution, then
+        # "complete" — previously this path sent query="" and no
+        # "searching" event at all, so the chat bubble appeared late with
+        # an empty header.
+        tool = FakeBookTool()
+        llm = FakeLLM([
+            [LLMEvent(kind="text", text=(
+                "The first noble truth is about suffering."))],
+            [LLMEvent(kind="text", text="It says suffering has a cause.")],
+        ])
+        loop = AgentLoop(llm, ToolRegistry([tool]),
+                         classifier=FixedClassifier(IntentResult(
+                             intent="book_search", needs_search=True,
+                             suggested_tool="book_search",
+                             prompt_hint=("Use the 'book_search' to answer "
+                                          "the following question."),
+                             source="decision_model")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user",
+              "content": "What is the cause of suffering?"}])]
+
+        activity = [e for e in output if e.kind == "tool_activity"]
+        self.assertEqual(
+            [e.activity_status for e in activity], ["searching", "complete"])
+        # The real query on BOTH events, matching what the tool executed.
+        self.assertTrue(all(e.query for e in activity))
+        self.assertEqual(activity[0].query, tool.calls[0]["query"])
+        self.assertEqual(activity[1].query, tool.calls[0]["query"])
+        # CLI-parity chunk mapping: heading + text + score.
+        self.assertEqual(
+            activity[1].results[0],
+            {"title": "Root > Ch. 1", "url": "",
+             "snippet": "Suffering has a cause.", "score": 0.7})
+        # The refusal was not spoken; the answer came from the results.
+        self.assertEqual(output[-1].text, "It says suffering has a cause.")
+        self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(llm.calls[1]["messages"][-1]["role"], "tool")
 
     async def test_non_book_turn_has_no_grounding_line(self):
         class FakeTool:
