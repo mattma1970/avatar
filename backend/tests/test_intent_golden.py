@@ -253,15 +253,16 @@ def golden_book_classifier() -> DecisionModelClassifier:
     title, the production selected-book state context, and the
     source-material gate."""
     from app.agent.tools import BookSearch
-    from app.orchestrator import WsSession
+    from app.sources import KnowledgeSource
 
     book = BookSearch(GOLDEN_BOOK_TITLE, "book_golden", "/golden")
     return DecisionModelClassifier(
         DECISION_MODEL_GOLDEN_URL,
         ToolRegistry([book]),
         timeout_s=DECISION_MODEL_GOLDEN_TIMEOUT_S,
-        state_context=WsSession._book_state_context(
-            {"slug": "golden-book", "title": GOLDEN_BOOK_TITLE}),
+        state_context=KnowledgeSource.for_book(
+            {"slug": "golden-book", "title": GOLDEN_BOOK_TITLE}
+        ).state_context,
         source_bound=True)
 
 
