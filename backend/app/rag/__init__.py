@@ -11,10 +11,11 @@ service. Modules:
 - search: BookSearcher — hybrid dense+BM25 retrieval fused with RRF in
           Qdrant. The chunks it returns ARE the tool result the main LLM
           synthesizes (no separate synthesis model — design decision,
-          Dec 2026, P-AVA-9).
+          Dec 2026, P-AVA-9). Import it explicitly
+          (``from app.rag.search import BookSearcher``) — re-exporting it
+          here would make ``python -m app.rag.search`` warn.
 """
 
 from app.rag.bm25 import BM25Index
-from app.rag.search import BookSearcher
 
-__all__ = ["BM25Index", "BookSearcher"]
+__all__ = ["BM25Index"]
