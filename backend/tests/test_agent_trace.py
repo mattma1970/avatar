@@ -24,7 +24,7 @@ class FixedClassifier(IntentClassifier):
     def __init__(self, result: IntentResult):
         self.result = result
 
-    def classify(self, text, messages):
+    async def classify(self, text, messages):
         return self.result
 
 
@@ -490,6 +490,31 @@ class TraceFilePersistenceTests(unittest.TestCase):
             AgentTrace("turn-fallback", enabled=True).emit(
                 "turn_start", user_text="still traced")
         self.assertIn("still traced", captured.output[0])
+
+    async def test_classifier_event_identifies_regex_fallback_source(self):
+        # AVA-32: when the decision model falls back to regex, the
+        # trace classifier event must say so (observable fallbacks).
+        client = LLMClient(
+            "http://llm.test/v1", "", "test-model",
+            transport=httpx.MockTransport(lambda request: sse(
+                {"choices": [{"delta": {"content": "Hello."},
+                              "finish_reason": "stop"}]})))
+        loop = AgentLoop(
+            client, ToolRegistry([FakeTool()]),
+            classifier=FixedClassifier(IntentResult(
+                intent="smalltalk", needs_search=False,
+                source="decision_model_fallback_regex")))
+        trace = AgentTrace("turn-fallback-src", enabled=True)
+
+        with self.assertLogs("app.agent.trace", level="INFO") as captured:
+            _ = [output async for output in loop.stream(
+                [{"role": "user", "content": "Hi there"}], trace=trace)]
+
+        events = self._events(captured)
+        classifier_event = events[0]
+        self.assertEqual(classifier_event["event"], "classifier")
+        self.assertEqual(
+            classifier_event["source"], "decision_model_fallback_regex")
 
 
 if __name__ == "__main__":

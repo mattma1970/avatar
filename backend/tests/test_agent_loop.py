@@ -13,7 +13,7 @@ class FixedClassifier(IntentClassifier):
     def __init__(self, result: IntentResult):
         self.result = result
 
-    def classify(self, text, messages):
+    async def classify(self, text, messages):
         return self.result
 
 
@@ -236,6 +236,97 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output[2].query, "current")
         self.assertEqual(len(llm.calls), 0)
         self.assertFalse(any(event.kind == "tool_timing" for event in output))
+
+    async def test_decision_model_tool_choice_prefixes_prompt_and_lets_llm_call_tool(self):
+        # AVA-32: the decision model picks web_search; the loop prefixes
+        # the hint onto the user's message and does NOT pre-execute —
+        # the first LLM call carries only the prefixed user message, and
+        # the tool runs from the LLM's own tool_call.
+        tool = FakeTool()
+        call = ToolCall("call-1", "web_search", '{"query":"current weather"}')
+        llm = FakeLLM([
+            [LLMEvent(kind="tool_calls", tool_calls=(call,))],
+            [LLMEvent(kind="text", text="It is currently 10 degrees.")],
+        ])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="web_search", needs_search=True,
+                suggested_tool="web_search",
+                prompt_hint="Use the 'web_search' to answer the following question.",
+                confidence=0.95, source="decision_model")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "What's the weather now?"}])]
+
+        # The first LLM request is the ONLY user message, prefixed with
+        # the hint, with the original text intact — no tool result yet.
+        first_messages = llm.calls[0]["messages"]
+        self.assertEqual(len(first_messages), 1)
+        self.assertEqual(
+            first_messages[-1],
+            {"role": "user",
+             "content": ("Use the 'web_search' to answer the following "
+                         "question.\n\nWhat's the weather now?")})
+        # The tool executed with the LLM's arguments (no pre-execution).
+        self.assertEqual(tool.calls, [{"query": "current weather"}])
+        self.assertEqual(
+            llm.calls[1]["messages"][-1]["tool_call_id"], "call-1")
+        # The LLM was offered the tool schema on the first call.
+        self.assertEqual(
+            llm.calls[0]["tools"][0]["function"]["name"], "web_search")
+        self.assertEqual(
+            [(event.kind, event.segment) for event in output],
+            [
+                ("tool_activity", "answer"),
+                ("speech", "progress"),
+                ("tool_activity", "answer"),
+                ("tool_timing", "answer"),
+                ("speech", "answer"),
+            ])
+        self.assertEqual(output[-1].text, "It is currently 10 degrees.")
+
+    async def test_decision_model_no_tool_turn_leaves_prompt_unchanged(self):
+        tool = FakeTool()
+        llm = FakeLLM([[LLMEvent(kind="text", text="Hello!")]])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="exempt", needs_search=False,
+                source="decision_model")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "Hi there"}])]
+
+        self.assertEqual(
+            llm.calls[0]["messages"][-1],
+            {"role": "user", "content": "Hi there"})
+        self.assertEqual(tool.calls, [])
+        self.assertEqual(
+            [(event.kind, event.text) for event in output],
+            [("speech", "Hello!")])
+
+    async def test_prompt_hint_for_unregistered_tool_is_not_prefixed(self):
+        tool = FakeTool()  # registry has web_search only
+        llm = FakeLLM([[LLMEvent(kind="text", text="No lookup needed.")]])
+        loop = AgentLoop(
+            llm, ToolRegistry([tool]),
+            classifier=FixedClassifier(IntentResult(
+                intent="weather_tool", needs_search=True,
+                suggested_tool="weather_tool",
+                prompt_hint="Use the 'weather_tool' to answer the following question.",
+                source="decision_model")))
+
+        output = [event async for event in loop.stream(
+            [{"role": "user", "content": "What's the weather in Paris?"}])]
+
+        # Hint naming an unregistered tool is dropped: the user message
+        # goes through unchanged and nothing is pre-executed.
+        self.assertEqual(
+            llm.calls[0]["messages"][-1],
+            {"role": "user", "content": "What's the weather in Paris?"})
+        self.assertEqual(tool.calls, [])
+        self.assertEqual(output[-1].text, "No lookup needed.")
 
 
 if __name__ == "__main__":
